@@ -2,6 +2,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+
 import cv2
 import numpy as np
 from gpiozero import DigitalInputDevice, DigitalOutputDevice
@@ -9,22 +10,22 @@ from gpiozero import DigitalInputDevice, DigitalOutputDevice
 # ==============================================================================
 # CONFIGURAÇÕES DE HARDWARE E CALIBRAÇÃO
 # ==============================================================================
-# Se no log aparecer "Carta removida" ao colocar a carta, troque para False
+# Se no log aparecer "Carta removida" ao colocar a carta, troque para True
 IR_ATIVO_EM_HIGH = False
 
 # Pinos BCM livres fora do bloco 1-26 do LCD 3.5"
-# (físicos: 37 -> GPIO 26, 35 -> GPIO 19, 33 -> GPIO 13)
-PINO_LED = 26
-PINO_VCC_IR = 19
+# (físicos: 37 -> GPIO 26, 38 -> GPIO 20, 35 -> GPIO 19, 33 -> GPIO 13)
+PINOS_LED = (26, 20)
+PINO_VCC_IR = 19  # Troque para None se o VCC do IR estiver no pino 3,3V fixo
 PINO_DO_IR = 13
 
-TEMPO_ESTABILIZACAO = 0.40
+TEMPO_ESTABILIZACAO = 2.0
 VOTOS_NECESSARIOS = 7
 
-ROI_NUMERO = (179, 250, 79, 101)
-ROI_NAIPE = (179, 352, 82, 86)
+ROI_NUMERO = (80, 263, 79, 91)
+ROI_NAIPE = (73, 353, 76, 90)
 
-LIMIAR_PRESENCA = 120.0
+LIMIAR_PRESENCA = 100.0
 LIMIAR_VERMELHO = 30.0
 AREA_MIN = 15.0
 LADO = 32
@@ -44,7 +45,7 @@ estado = {
     "resetar_leitura": False,
 }
 
-HOG_DESCRIPTOR = cv2.HOGDescriptor((32, 32), (16, 16), (8, 8), (8, 8), 9)
+HOG_DESCRIPTOR = cv2.HOGDescriptor((LADO, LADO), (16, 16), (8, 8), (8, 8), 9)
 
 
 def calcular_hog(img):
@@ -65,47 +66,112 @@ def evento(msg: str) -> None:
     print(msg, flush=True)
 
 
+class GrupoLEDs:
+    def __init__(self, pinos: tuple[int, ...], initial_value: bool = False):
+        self.leds: list[DigitalOutputDevice] = []
+        try:
+            for p in pinos:
+                self.leds.append(DigitalOutputDevice(p, initial_value=initial_value))
+        except Exception:
+            self.close()
+            raise
+
+    def on(self) -> None:
+        for d in self.leds:
+            d.on()
+
+    def off(self) -> None:
+        for d in self.leds:
+            d.off()
+
+    @property
+    def is_active(self) -> bool:
+        return any(d.is_active for d in self.leds)
+
+    def close(self) -> None:
+        for d in self.leds:
+            try:
+                d.off()
+                d.close()
+            except Exception:
+                pass
+        self.leds.clear()
+
+
 class HardwareScanner:
     def __init__(
-        self, pino_led: int, pino_vcc_ir: int, pino_do_ir: int, ativo_high: bool
+        self,
+        pinos_led: tuple[int, ...],
+        pino_vcc_ir: int | None,
+        pino_do_ir: int,
+        ativo_high: bool,
     ):
         self.ativo = False
+        self.leds = None
+        self.vcc_ir = None
+        self.sensor_ir = None
         try:
-            self.led = DigitalOutputDevice(pino_led, initial_value=False)
-            self.vcc_ir = DigitalOutputDevice(pino_vcc_ir, initial_value=False)
+            self.leds = GrupoLEDs(pinos_led, initial_value=False)
+            if pino_vcc_ir is not None:
+                self.vcc_ir = DigitalOutputDevice(pino_vcc_ir, initial_value=False)
             self.sensor_ir = DigitalInputDevice(
                 pino_do_ir, pull_up=None, active_state=ativo_high
             )
             self.ativo = True
             log(
-                f"Hardware GPIO inicializado (LED={pino_led}, VCC_IR={pino_vcc_ir}, DO_IR={pino_do_ir}, active_high={ativo_high})."
+                f"Hardware GPIO inicializado (LEDs={pinos_led}, "
+                f"VCC_IR={pino_vcc_ir}, DO_IR={pino_do_ir}, active_high={ativo_high})."
             )
         except Exception as e:
+            self.fechar()
             log(f"Hardware GPIO indisponível ({e}); operando em fallback.")
 
     def ligar(self) -> None:
+        """Alimenta o sensor IR e mantém os LEDs apagados até a carta chegar."""
         if self.ativo:
-            self.led.on()
-            self.vcc_ir.on()
+            if self.vcc_ir is not None:
+                self.vcc_ir.on()
+            self.leds.off()
             time.sleep(0.10)
 
     def desligar(self) -> None:
         if self.ativo:
-            self.led.off()
-            self.vcc_ir.off()
+            self.leds.off()
+            if self.vcc_ir is not None:
+                self.vcc_ir.off()
+
+    def led_on(self) -> None:
+        if self.ativo and self.leds is not None:
+            self.leds.on()
+
+    def led_off(self) -> None:
+        if self.ativo and self.leds is not None:
+            self.leds.off()
 
     @property
     def carta_no_sensor(self) -> bool:
-        if not self.ativo:
+        if not self.ativo or self.sensor_ir is None:
             return True
         return self.sensor_ir.is_active
 
     def fechar(self) -> None:
-        if self.ativo:
-            self.desligar()
-            self.led.close()
-            self.vcc_ir.close()
-            self.sensor_ir.close()
+        if self.leds is not None:
+            self.leds.close()
+            self.leds = None
+        if self.vcc_ir is not None:
+            try:
+                self.vcc_ir.off()
+                self.vcc_ir.close()
+            except Exception:
+                pass
+            self.vcc_ir = None
+        if self.sensor_ir is not None:
+            try:
+                self.sensor_ir.close()
+            except Exception:
+                pass
+            self.sensor_ir = None
+        self.ativo = False
 
 
 def orientar(bruto):
@@ -115,18 +181,20 @@ def orientar(bruto):
 
 def extrair_simbolo(recorte):
     cinza = cv2.cvtColor(recorte, cv2.COLOR_BGR2GRAY)
-    brilho = cv2.mean(cinza)[0]
+    brilho = float(cv2.mean(cinza)[0])
     if brilho < LIMIAR_PRESENCA:
-        return None, brilho
+        return None, brilho, 0.0
 
     cinza_blur = cv2.GaussianBlur(cinza, (3, 3), 0)
     _, binaria = cv2.threshold(
         cinza_blur, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU
     )
 
-    contornos, _ = cv2.findContours(binaria, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contornos = cv2.findContours(binaria, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[
+        -2
+    ]
 
-    area_max = 0.5 * recorte.size / 3
+    area_max = 0.5 * recorte.shape[0] * recorte.shape[1]
     x_min, y_min, x_max, y_max = 9999, 9999, -1, -1
     achou = False
 
@@ -142,7 +210,7 @@ def extrair_simbolo(recorte):
         achou = True
 
     if not achou:
-        return None, brilho
+        return None, brilho, 0.0
 
     tinta = binaria[y_min:y_max, x_min:x_max]
     lado_sq = max(tinta.shape[1], tinta.shape[0])
@@ -157,10 +225,11 @@ def extrair_simbolo(recorte):
 
     mascara = binaria[y_min:y_max, x_min:x_max]
     recorte_roi = recorte[y_min:y_max, x_min:x_max]
-    media_bgr = cv2.mean(recorte_roi, mask=mascara)
-    vermelho = (media_bgr[2] - 0.5 * (media_bgr[0] + media_bgr[1])) > LIMIAR_VERMELHO
+    b, g, r, _ = cv2.mean(recorte_roi, mask=mascara)
+    score_vermelho = float(r - 0.5 * (b + g))
+    vermelho = score_vermelho > LIMIAR_VERMELHO
 
-    return (img_redim, vermelho), brilho
+    return (img_redim, vermelho), brilho, score_vermelho
 
 
 def prever(modelo, nomes, img) -> str:
@@ -210,7 +279,7 @@ def main():
         evento(f"ERRO;Falha ao carregar modelos XML em {pasta_modelos}: {e}")
         return 1
 
-    hw = HardwareScanner(PINO_LED, PINO_VCC_IR, PINO_DO_IR, IR_ATIVO_EM_HIGH)
+    hw = HardwareScanner(PINOS_LED, PINO_VCC_IR, PINO_DO_IR, IR_ATIVO_EM_HIGH)
 
     threading.Thread(target=ler_comandos, daemon=True).start()
     evento("PRONTO")
@@ -274,7 +343,7 @@ def main():
                                 )
                             )
                             cap.start()
-                            time.sleep(1.0)
+                            time.sleep(0.8)
                         except Exception as e:
                             hw.desligar()
                             hw_ligado = False
@@ -285,7 +354,7 @@ def main():
                             time.sleep(0.5)
                             continue
                     else:
-                        time.sleep(0.4)
+                        time.sleep(0.2)
 
                     evento("CAMERA_LIGADA")
 
@@ -311,11 +380,13 @@ def main():
 
             if carta_presente != estado_ir_anterior:
                 if carta_presente:
+                    hw.led_on()
                     momento_deteccao_ir = time.monotonic()
-                    log("[IR] Carta entrou no scanner. Aguardando estabilizar...")
+                    log("[IR] Carta entrou no scanner. LEDs ligados, aguardando estabilizar...")
                 else:
+                    hw.led_off()
                     if estado_ir_anterior is not None:
-                        log("[IR] Carta removida do scanner.")
+                        log("[IR] Carta removida do scanner. LEDs desligados.")
                         evento("CARTA_REMOVIDA")
                 candidata_atual = None
                 votos = 0
@@ -329,10 +400,6 @@ def main():
                 time.sleep(0.03)
                 continue
 
-            if (time.monotonic() - momento_deteccao_ir) < TEMPO_ESTABILIZACAO:
-                time.sleep(0.02)
-                continue
-
             try:
                 bruto = cap.capture_array("main")
             except Exception as e:
@@ -340,12 +407,17 @@ def main():
                 time.sleep(0.05)
                 continue
 
+            # Descarta frames durante a estabilização para a exposição adaptar aos 2 LEDs
+            if (time.monotonic() - momento_deteccao_ir) < TEMPO_ESTABILIZACAO:
+                time.sleep(0.03)
+                continue
+
             frame = orientar(bruto)
             rec_num = frame[ry : ry + rh, rx : rx + rw]
             rec_nai = frame[ny : ny + nh, nx : nx + nw]
 
-            res_v, brilho_v = extrair_simbolo(rec_num)
-            res_n, brilho_n = extrair_simbolo(rec_nai)
+            res_v, brilho_v, _ = extrair_simbolo(rec_num)
+            res_n, brilho_n, score_verm = extrair_simbolo(rec_nai)
 
             valor = (
                 prever(svm_valores, NOMES_VALORES, res_v[0])
@@ -367,10 +439,10 @@ def main():
                 cv2.rectangle(debug_img, (nx, ny), (nx + nw, ny + nh), (0, 0, 255), 2)
                 cv2.putText(
                     debug_img,
-                    f"{valor} de {naipe} | B:{brilho_v:.0f}/{brilho_n:.0f}",
+                    f"{valor} de {naipe} | B:{brilho_v:.0f}/{brilho_n:.0f} V:{score_verm:.0f}",
                     (12, 30),
                     cv2.FONT_HERSHEY_SIMPLEX,
-                    0.7,
+                    0.65,
                     (0, 255, 0),
                     2,
                 )
@@ -381,7 +453,7 @@ def main():
             if (agora - ultimo_log_debug) >= 0.6:
                 log(
                     f"[DEBUG] Leitura={valor} de {naipe} | votos={votos}/{VOTOS_NECESSARIOS} | "
-                    f"brilho_num={brilho_v:.1f} brilho_naipe={brilho_n:.1f}"
+                    f"brilho_num={brilho_v:.1f} brilho_naipe={brilho_n:.1f} verm={score_verm:.1f}"
                 )
                 ultimo_log_debug = agora
 

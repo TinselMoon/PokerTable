@@ -17,14 +17,29 @@ def traduzir_carta(valor: str, naipe: str) -> str:
     n = MAPA_NAIPES.get(naipe, "")
     return f"{v}{n}"
 
-
 def obter_ip_local() -> str:
+    # 1. Tenta pela rota padrão (melhor opção quando há roteador com gateway)
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("8.8.8.8", 80))
-            return s.getsockname()[0]
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
     except Exception:
-        return "127.0.0.1"
+        pass
+
+    # 2. Fallback para hotspot ou rede local sem rota para a internet
+    try:
+        saida = subprocess.check_output(
+            ["hostname", "-I"], text=True, timeout=1.0
+        ).strip()
+        for ip in saida.split():
+            if "." in ip and ":" not in ip and not ip.startswith("127."):
+                return ip
+    except Exception:
+        pass
+
+    return "127.0.0.1"
 
 
 class ServidorMesa:
