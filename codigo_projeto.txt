@@ -280,7 +280,7 @@ if __name__ == "__main__":
 
 === ./treino.py ===
 #!/usr/bin/env python3
-"""Treino dos modelos a partir do dataset (imagens 32x32 em PNG).
+"""Treino dos modelos com separação de naipes por cor (imagens 32x32 em PNG).
 
 Uso:  python3 treino.py [pasta_dataset]      (padrão: ./dataset)
 
@@ -288,13 +288,10 @@ Estrutura esperada:
   dataset/valores/<A,2,...,10,J,Q,K>/N.png
   dataset/naipes/<Copas,Ouros,Espadas,Paus>/N.png
 
-Gera na pasta atual (formato XML do OpenCV, lido direto pelo main.cpp):
+Gera na pasta atual:
   modelo_valores.xml
   modelo_naipes_vermelhos.xml   (Copas x Ouros)
   modelo_naipes_pretos.xml      (Espadas x Paus)
-
-Requisitos: pip install opencv-python numpy
-Rode no PC (não no Pi): o trainAuto testa vários parâmetros e é pesado.
 """
 
 import sys
@@ -303,9 +300,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-# ------------------------------------------------ Config (igual ao simbolo.hpp)
 LADO = 32
-N_AUMENTOS = 6  # variações geradas por imagem de treino
+N_AUMENTOS = 6
 MIN_POR_CLASSE = 10
 FRACAO_VALIDACAO = 0.2
 
@@ -313,8 +309,6 @@ NOMES_VALORES = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K
 NOMES_NAIPES_VERMELHOS = ["Copas", "Ouros"]
 NOMES_NAIPES_PRETOS = ["Espadas", "Paus"]
 
-# Os parâmetros do HOG TÊM que ser idênticos aos do simbolo.hpp:
-# janela 32x32, bloco 16x16, passo 8x8, célula 8x8, 9 bins -> 324 valores.
 HOG = cv2.HOGDescriptor((LADO, LADO), (16, 16), (8, 8), (8, 8), 9)
 
 
@@ -322,9 +316,7 @@ def calcular_hog(img):
     return HOG.compute(img).reshape(-1).astype(np.float32)
 
 
-# ------------------------------------------------------------------- Dados
 def carregar(pasta, classes):
-    """Retorna lista de (imagem, rotulo)."""
     amostras = []
     for rotulo, nome in enumerate(classes):
         n = 0
@@ -341,8 +333,6 @@ def carregar(pasta, classes):
 
 
 def aumentar(img, rng):
-    """Pequenas variações de rotação/escala/posição (a carta nunca entra
-    exatamente no mesmo lugar)."""
     ang = rng.uniform(-6.0, 6.0)
     esc = rng.uniform(0.9, 1.1)
     dx, dy = rng.uniform(-2.0, 2.0, size=2)
@@ -371,7 +361,6 @@ def montar(amostras, n_aug, rng):
 
 
 def dividir(amostras, frac_val, rng):
-    """Divisão estratificada por classe."""
     por_classe = {}
     for i, (_, rotulo) in enumerate(amostras):
         por_classe.setdefault(rotulo, []).append(i)
@@ -384,7 +373,6 @@ def dividir(amostras, frac_val, rng):
     return treino, val
 
 
-# --------------------------------------------------------------------- SVM
 def novo_svm():
     svm = cv2.ml.SVM_create()
     svm.setType(cv2.ml.SVM_C_SVC)
@@ -398,7 +386,7 @@ def novo_svm():
 
 
 def avaliar(svm, val, classes):
-    X, y = montar(val, 0, None)  # sem aumento na validação
+    X, y = montar(val, 0, None)
     _, pred = svm.predict(X)
     pred = pred.reshape(-1).astype(int)
     acertos = int((pred == y).sum())
@@ -427,7 +415,6 @@ def treinar_grupo(titulo, pasta, classes, saida):
     rng = np.random.default_rng(12345)
     treino, val = dividir(todas, FRACAO_VALIDACAO, rng)
 
-    # 1) treina só com ~80%, escolhendo C e gamma por validação cruzada
     X, y = montar(treino, N_AUMENTOS, rng)
     svm = novo_svm()
     print(f"  Treinando ({len(X)} vetores)... pode demorar alguns minutos")
@@ -435,7 +422,6 @@ def treinar_grupo(titulo, pasta, classes, saida):
     print(f"  C={svm.getC():.4g} gamma={svm.getGamma():.4g}")
     avaliar(svm, val, classes)
 
-    # 2) retreina com TODAS as amostras usando os mesmos parâmetros
     Xt, yt = montar(todas, N_AUMENTOS, rng)
     final = novo_svm()
     final.setC(svm.getC())
@@ -1879,6 +1865,22 @@ def main():
 if __name__ == "__main__":
     main()
 
+=== ./servidor_pi/teste_ir.py ===
+import time
+from gpiozero import DigitalOutputDevice, DigitalInputDevice
+vcc = DigitalOutputDevice(19, initial_value=True)
+ir = DigitalInputDevice(13, pull_up=None, active_state=True)
+print("GPIO 19 LIGADO. Monitorando GPIO 13 (Ctrl+C para sair)...")
+try:
+    while True:
+        estado = "HIGH (3.3V)" if ir.value else "LOW (0V)"
+        print(f"DO (GPIO 13) = {ir.value} - {estado}   ", end="\r", flush=True)
+        time.sleep(0.15)
+except KeyboardInterrupt:
+    print("\nEncerrado.")
+finally:
+    vcc.off(); vcc.close(); ir.close()
+
 === ./servidor_pi/protocolo.py ===
 import json
 
@@ -1913,6 +1915,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+
 import cv2
 import numpy as np
 from gpiozero import DigitalInputDevice, DigitalOutputDevice
@@ -1920,22 +1923,22 @@ from gpiozero import DigitalInputDevice, DigitalOutputDevice
 # ==============================================================================
 # CONFIGURAÇÕES DE HARDWARE E CALIBRAÇÃO
 # ==============================================================================
-# Se no log aparecer "Carta removida" ao colocar a carta, troque para False
+# Se no log aparecer "Carta removida" ao colocar a carta, troque para True
 IR_ATIVO_EM_HIGH = False
 
 # Pinos BCM livres fora do bloco 1-26 do LCD 3.5"
-# (físicos: 37 -> GPIO 26, 35 -> GPIO 19, 33 -> GPIO 13)
-PINO_LED = 26
-PINO_VCC_IR = 19
+# (físicos: 37 -> GPIO 26, 38 -> GPIO 20, 35 -> GPIO 19, 33 -> GPIO 13)
+PINOS_LED = (26, 20)
+PINO_VCC_IR = 19  # Troque para None se o VCC do IR estiver no pino 3,3V fixo
 PINO_DO_IR = 13
 
-TEMPO_ESTABILIZACAO = 0.40
+TEMPO_ESTABILIZACAO = 2.0
 VOTOS_NECESSARIOS = 7
 
-ROI_NUMERO = (179, 250, 79, 101)
-ROI_NAIPE = (179, 352, 82, 86)
+ROI_NUMERO = (80, 263, 79, 91)
+ROI_NAIPE = (73, 353, 76, 90)
 
-LIMIAR_PRESENCA = 120.0
+LIMIAR_PRESENCA = 100.0
 LIMIAR_VERMELHO = 30.0
 AREA_MIN = 15.0
 LADO = 32
@@ -1955,7 +1958,7 @@ estado = {
     "resetar_leitura": False,
 }
 
-HOG_DESCRIPTOR = cv2.HOGDescriptor((32, 32), (16, 16), (8, 8), (8, 8), 9)
+HOG_DESCRIPTOR = cv2.HOGDescriptor((LADO, LADO), (16, 16), (8, 8), (8, 8), 9)
 
 
 def calcular_hog(img):
@@ -1976,47 +1979,112 @@ def evento(msg: str) -> None:
     print(msg, flush=True)
 
 
+class GrupoLEDs:
+    def __init__(self, pinos: tuple[int, ...], initial_value: bool = False):
+        self.leds: list[DigitalOutputDevice] = []
+        try:
+            for p in pinos:
+                self.leds.append(DigitalOutputDevice(p, initial_value=initial_value))
+        except Exception:
+            self.close()
+            raise
+
+    def on(self) -> None:
+        for d in self.leds:
+            d.on()
+
+    def off(self) -> None:
+        for d in self.leds:
+            d.off()
+
+    @property
+    def is_active(self) -> bool:
+        return any(d.is_active for d in self.leds)
+
+    def close(self) -> None:
+        for d in self.leds:
+            try:
+                d.off()
+                d.close()
+            except Exception:
+                pass
+        self.leds.clear()
+
+
 class HardwareScanner:
     def __init__(
-        self, pino_led: int, pino_vcc_ir: int, pino_do_ir: int, ativo_high: bool
+        self,
+        pinos_led: tuple[int, ...],
+        pino_vcc_ir: int | None,
+        pino_do_ir: int,
+        ativo_high: bool,
     ):
         self.ativo = False
+        self.leds = None
+        self.vcc_ir = None
+        self.sensor_ir = None
         try:
-            self.led = DigitalOutputDevice(pino_led, initial_value=False)
-            self.vcc_ir = DigitalOutputDevice(pino_vcc_ir, initial_value=False)
+            self.leds = GrupoLEDs(pinos_led, initial_value=False)
+            if pino_vcc_ir is not None:
+                self.vcc_ir = DigitalOutputDevice(pino_vcc_ir, initial_value=False)
             self.sensor_ir = DigitalInputDevice(
                 pino_do_ir, pull_up=None, active_state=ativo_high
             )
             self.ativo = True
             log(
-                f"Hardware GPIO inicializado (LED={pino_led}, VCC_IR={pino_vcc_ir}, DO_IR={pino_do_ir}, active_high={ativo_high})."
+                f"Hardware GPIO inicializado (LEDs={pinos_led}, "
+                f"VCC_IR={pino_vcc_ir}, DO_IR={pino_do_ir}, active_high={ativo_high})."
             )
         except Exception as e:
+            self.fechar()
             log(f"Hardware GPIO indisponível ({e}); operando em fallback.")
 
     def ligar(self) -> None:
+        """Alimenta o sensor IR e mantém os LEDs apagados até a carta chegar."""
         if self.ativo:
-            self.led.on()
-            self.vcc_ir.on()
+            if self.vcc_ir is not None:
+                self.vcc_ir.on()
+            self.leds.off()
             time.sleep(0.10)
 
     def desligar(self) -> None:
         if self.ativo:
-            self.led.off()
-            self.vcc_ir.off()
+            self.leds.off()
+            if self.vcc_ir is not None:
+                self.vcc_ir.off()
+
+    def led_on(self) -> None:
+        if self.ativo and self.leds is not None:
+            self.leds.on()
+
+    def led_off(self) -> None:
+        if self.ativo and self.leds is not None:
+            self.leds.off()
 
     @property
     def carta_no_sensor(self) -> bool:
-        if not self.ativo:
+        if not self.ativo or self.sensor_ir is None:
             return True
         return self.sensor_ir.is_active
 
     def fechar(self) -> None:
-        if self.ativo:
-            self.desligar()
-            self.led.close()
-            self.vcc_ir.close()
-            self.sensor_ir.close()
+        if self.leds is not None:
+            self.leds.close()
+            self.leds = None
+        if self.vcc_ir is not None:
+            try:
+                self.vcc_ir.off()
+                self.vcc_ir.close()
+            except Exception:
+                pass
+            self.vcc_ir = None
+        if self.sensor_ir is not None:
+            try:
+                self.sensor_ir.close()
+            except Exception:
+                pass
+            self.sensor_ir = None
+        self.ativo = False
 
 
 def orientar(bruto):
@@ -2026,18 +2094,20 @@ def orientar(bruto):
 
 def extrair_simbolo(recorte):
     cinza = cv2.cvtColor(recorte, cv2.COLOR_BGR2GRAY)
-    brilho = cv2.mean(cinza)[0]
+    brilho = float(cv2.mean(cinza)[0])
     if brilho < LIMIAR_PRESENCA:
-        return None, brilho
+        return None, brilho, 0.0
 
     cinza_blur = cv2.GaussianBlur(cinza, (3, 3), 0)
     _, binaria = cv2.threshold(
         cinza_blur, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU
     )
 
-    contornos, _ = cv2.findContours(binaria, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contornos = cv2.findContours(binaria, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[
+        -2
+    ]
 
-    area_max = 0.5 * recorte.size / 3
+    area_max = 0.5 * recorte.shape[0] * recorte.shape[1]
     x_min, y_min, x_max, y_max = 9999, 9999, -1, -1
     achou = False
 
@@ -2053,7 +2123,7 @@ def extrair_simbolo(recorte):
         achou = True
 
     if not achou:
-        return None, brilho
+        return None, brilho, 0.0
 
     tinta = binaria[y_min:y_max, x_min:x_max]
     lado_sq = max(tinta.shape[1], tinta.shape[0])
@@ -2068,10 +2138,11 @@ def extrair_simbolo(recorte):
 
     mascara = binaria[y_min:y_max, x_min:x_max]
     recorte_roi = recorte[y_min:y_max, x_min:x_max]
-    media_bgr = cv2.mean(recorte_roi, mask=mascara)
-    vermelho = (media_bgr[2] - 0.5 * (media_bgr[0] + media_bgr[1])) > LIMIAR_VERMELHO
+    b, g, r, _ = cv2.mean(recorte_roi, mask=mascara)
+    score_vermelho = float(r - 0.5 * (b + g))
+    vermelho = score_vermelho > LIMIAR_VERMELHO
 
-    return (img_redim, vermelho), brilho
+    return (img_redim, vermelho), brilho, score_vermelho
 
 
 def prever(modelo, nomes, img) -> str:
@@ -2121,7 +2192,7 @@ def main():
         evento(f"ERRO;Falha ao carregar modelos XML em {pasta_modelos}: {e}")
         return 1
 
-    hw = HardwareScanner(PINO_LED, PINO_VCC_IR, PINO_DO_IR, IR_ATIVO_EM_HIGH)
+    hw = HardwareScanner(PINOS_LED, PINO_VCC_IR, PINO_DO_IR, IR_ATIVO_EM_HIGH)
 
     threading.Thread(target=ler_comandos, daemon=True).start()
     evento("PRONTO")
@@ -2185,7 +2256,7 @@ def main():
                                 )
                             )
                             cap.start()
-                            time.sleep(1.0)
+                            time.sleep(0.8)
                         except Exception as e:
                             hw.desligar()
                             hw_ligado = False
@@ -2196,7 +2267,7 @@ def main():
                             time.sleep(0.5)
                             continue
                     else:
-                        time.sleep(0.4)
+                        time.sleep(0.2)
 
                     evento("CAMERA_LIGADA")
 
@@ -2222,11 +2293,13 @@ def main():
 
             if carta_presente != estado_ir_anterior:
                 if carta_presente:
+                    hw.led_on()
                     momento_deteccao_ir = time.monotonic()
-                    log("[IR] Carta entrou no scanner. Aguardando estabilizar...")
+                    log("[IR] Carta entrou no scanner. LEDs ligados, aguardando estabilizar...")
                 else:
+                    hw.led_off()
                     if estado_ir_anterior is not None:
-                        log("[IR] Carta removida do scanner.")
+                        log("[IR] Carta removida do scanner. LEDs desligados.")
                         evento("CARTA_REMOVIDA")
                 candidata_atual = None
                 votos = 0
@@ -2240,10 +2313,6 @@ def main():
                 time.sleep(0.03)
                 continue
 
-            if (time.monotonic() - momento_deteccao_ir) < TEMPO_ESTABILIZACAO:
-                time.sleep(0.02)
-                continue
-
             try:
                 bruto = cap.capture_array("main")
             except Exception as e:
@@ -2251,12 +2320,17 @@ def main():
                 time.sleep(0.05)
                 continue
 
+            # Descarta frames durante a estabilização para a exposição adaptar aos 2 LEDs
+            if (time.monotonic() - momento_deteccao_ir) < TEMPO_ESTABILIZACAO:
+                time.sleep(0.03)
+                continue
+
             frame = orientar(bruto)
             rec_num = frame[ry : ry + rh, rx : rx + rw]
             rec_nai = frame[ny : ny + nh, nx : nx + nw]
 
-            res_v, brilho_v = extrair_simbolo(rec_num)
-            res_n, brilho_n = extrair_simbolo(rec_nai)
+            res_v, brilho_v, _ = extrair_simbolo(rec_num)
+            res_n, brilho_n, score_verm = extrair_simbolo(rec_nai)
 
             valor = (
                 prever(svm_valores, NOMES_VALORES, res_v[0])
@@ -2278,10 +2352,10 @@ def main():
                 cv2.rectangle(debug_img, (nx, ny), (nx + nw, ny + nh), (0, 0, 255), 2)
                 cv2.putText(
                     debug_img,
-                    f"{valor} de {naipe} | B:{brilho_v:.0f}/{brilho_n:.0f}",
+                    f"{valor} de {naipe} | B:{brilho_v:.0f}/{brilho_n:.0f} V:{score_verm:.0f}",
                     (12, 30),
                     cv2.FONT_HERSHEY_SIMPLEX,
-                    0.7,
+                    0.65,
                     (0, 255, 0),
                     2,
                 )
@@ -2292,7 +2366,7 @@ def main():
             if (agora - ultimo_log_debug) >= 0.6:
                 log(
                     f"[DEBUG] Leitura={valor} de {naipe} | votos={votos}/{VOTOS_NECESSARIOS} | "
-                    f"brilho_num={brilho_v:.1f} brilho_naipe={brilho_n:.1f}"
+                    f"brilho_num={brilho_v:.1f} brilho_naipe={brilho_n:.1f} verm={score_verm:.1f}"
                 )
                 ultimo_log_debug = agora
 
@@ -2344,6 +2418,965 @@ def main():
 if __name__ == "__main__":
     main()
 
+=== ./servidor_pi/old_scan.py ===
+import sys
+import threading
+import time
+from pathlib import Path
+import cv2
+import numpy as np
+from gpiozero import DigitalInputDevice, DigitalOutputDevice
+
+# ==============================================================================
+# CONFIGURAÇÕES DE HARDWARE E CALIBRAÇÃO
+# ==============================================================================
+IR_ATIVO_EM_HIGH = False
+
+# Pinos BCM (físicos: 11 -> GPIO 17, 13 -> GPIO 27, 15 -> GPIO 22)
+PINO_LED = 26
+PINO_VCC_IR = 19
+PINO_DO_IR = 13
+
+TEMPO_ESTABILIZACAO = 0.40
+VOTOS_NECESSARIOS = 7
+
+ROI_NUMERO = (179, 250, 79, 101)
+ROI_NAIPE = (179, 352, 82, 86)
+
+LIMIAR_PRESENCA = 120.0
+LIMIAR_VERMELHO = 30.0
+AREA_MIN = 15.0
+LADO = 32
+
+NOMES_VALORES = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
+NOMES_NAIPES_VERMELHOS = ["Copas", "Ouros"]
+NOMES_NAIPES_PRETOS = ["Espadas", "Paus"]
+
+MAPA_VALORES = {"10": "T", "A": "A", "J": "J", "Q": "Q", "K": "K"}
+MAPA_NAIPES = {"Copas": "h", "Ouros": "d", "Espadas": "s", "Paus": "c"}
+
+lock_estado = threading.Lock()
+estado = {
+    "quer_camera": False,
+    "rodando": True,
+    "cartas_usadas": set(),
+    "resetar_leitura": False,
+}
+
+HOG_DESCRIPTOR = cv2.HOGDescriptor((32, 32), (16, 16), (8, 8), (8, 8), 9)
+
+
+def calcular_hog(img):
+    return HOG_DESCRIPTOR.compute(img).reshape(1, -1)
+
+
+def traduzir_codigo(valor: str, naipe: str) -> str:
+    v = MAPA_VALORES.get(valor, valor)
+    n = MAPA_NAIPES.get(naipe, "")
+    return f"{v}{n}"
+
+
+def log(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def evento(msg: str) -> None:
+    print(msg, flush=True)
+
+
+class HardwareScanner:
+    def __init__(
+        self, pino_led: int, pino_vcc_ir: int, pino_do_ir: int, ativo_high: bool
+    ):
+        self.ativo = False
+        try:
+            self.led = DigitalOutputDevice(pino_led, initial_value=False)
+            self.vcc_ir = DigitalOutputDevice(pino_vcc_ir, initial_value=False)
+            self.sensor_ir = DigitalInputDevice(
+                pino_do_ir, pull_up=None, active_state=ativo_high
+            )
+            self.ativo = True
+            log("Hardware GPIO inicializado (LED, VCC IR e DO IR).")
+        except Exception as e:
+            log(f"Hardware GPIO indisponível ({e}); operando em fallback.")
+
+    def ligar(self) -> None:
+        if self.ativo:
+            self.led.on()
+            self.vcc_ir.on()
+            time.sleep(0.05)
+
+    def desligar(self) -> None:
+        if self.ativo:
+            self.led.off()
+            self.vcc_ir.off()
+
+    @property
+    def carta_no_sensor(self) -> bool:
+        if not self.ativo:
+            return True
+        return self.sensor_ir.is_active
+
+    def fechar(self) -> None:
+        if self.ativo:
+            self.desligar()
+            self.led.close()
+            self.vcc_ir.close()
+            self.sensor_ir.close()
+
+
+def orientar(bruto):
+    girado = cv2.rotate(bruto, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    return cv2.flip(girado, 1)
+
+
+def calcular_hog(img):
+    hog = cv2.HOGDescriptor((32, 32), (16, 16), (8, 8), (8, 8), 9)
+    return hog.compute(img).reshape(1, -1)
+
+
+def extrair_simbolo(recorte):
+    cinza = cv2.cvtColor(recorte, cv2.COLOR_BGR2GRAY)
+    if cv2.mean(cinza)[0] < LIMIAR_PRESENCA:
+        return None
+
+    cinza_blur = cv2.GaussianBlur(cinza, (3, 3), 0)
+    _, binaria = cv2.threshold(
+        cinza_blur, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU
+    )
+
+    contornos, _ = cv2.findContours(binaria, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    area_max = 0.5 * recorte.size / 3
+    x_min, y_min, x_max, y_max = 9999, 9999, -1, -1
+    achou = False
+
+    for c in contornos:
+        a = cv2.contourArea(c)
+        if a < AREA_MIN or a > area_max:
+            continue
+        x, y, w, h = cv2.boundingRect(c)
+        x_min = min(x_min, x)
+        y_min = min(y_min, y)
+        x_max = max(x_max, x + w)
+        y_max = max(y_max, y + h)
+        achou = True
+
+    if not achou:
+        return None
+
+    tinta = binaria[y_min:y_max, x_min:x_max]
+    lado_sq = max(tinta.shape[1], tinta.shape[0])
+    margem = max(2, lado_sq // 8)
+
+    quadrado = np.zeros((lado_sq + 2 * margem, lado_sq + 2 * margem), dtype=np.uint8)
+    ox = margem + (lado_sq - tinta.shape[1]) // 2
+    oy = margem + (lado_sq - tinta.shape[0]) // 2
+    quadrado[oy : oy + tinta.shape[0], ox : ox + tinta.shape[1]] = tinta
+
+    img_redim = cv2.resize(quadrado, (LADO, LADO), interpolation=cv2.INTER_AREA)
+
+    mascara = binaria[y_min:y_max, x_min:x_max]
+    recorte_roi = recorte[y_min:y_max, x_min:x_max]
+    media_bgr = cv2.mean(recorte_roi, mask=mascara)
+    vermelho = (media_bgr[2] - 0.5 * (media_bgr[0] + media_bgr[1])) > LIMIAR_VERMELHO
+
+    return img_redim, vermelho
+
+
+def prever(modelo, nomes, img) -> str:
+    caracteristicas = np.float32(calcular_hog(img))
+    _, r = modelo.predict(caracteristicas)
+    i = int(r[0][0])
+    return nomes[i] if 0 <= i < len(nomes) else "?"
+
+
+def ler_comandos() -> None:
+    for linha in sys.stdin:
+        cmd = linha.strip()
+        if not cmd:
+            continue
+        with lock_estado:
+            if cmd == "LIGAR":
+                estado["quer_camera"] = True
+            elif cmd == "DESLIGAR":
+                estado["quer_camera"] = False
+            elif cmd == "RESET_LEITURA":
+                estado["resetar_leitura"] = True
+            elif cmd.startswith("USADAS;"):
+                corpo = cmd.split(";", 1)[1].strip()
+                estado["cartas_usadas"] = {
+                    c.strip() for c in corpo.split(",") if c.strip()
+                }
+            elif cmd == "SAIR":
+                estado["rodando"] = False
+                break
+            else:
+                log(f"Comando desconhecido: {cmd}")
+    with lock_estado:
+        estado["rodando"] = False
+
+
+def main():
+    pasta_modelos = Path(__file__).resolve().parent / "modelos"
+    try:
+        svm_valores = cv2.ml.SVM_load(str(pasta_modelos / "modelo_valores.xml"))
+        svm_vermelhos = cv2.ml.SVM_load(
+            str(pasta_modelos / "modelo_naipes_vermelhos.xml")
+        )
+        svm_pretos = cv2.ml.SVM_load(str(pasta_modelos / "modelo_naipes_pretos.xml"))
+        if svm_valores.empty() or svm_vermelhos.empty() or svm_pretos.empty():
+            raise FileNotFoundError("Um ou mais arquivos XML estão vazios ou ausentes.")
+    except Exception as e:
+        evento(f"ERRO;Falha ao carregar modelos XML em {pasta_modelos}: {e}")
+        return 1
+
+    hw = HardwareScanner(PINO_LED, PINO_VCC_IR, PINO_DO_IR, IR_ATIVO_EM_HIGH)
+
+    threading.Thread(target=ler_comandos, daemon=True).start()
+    evento("PRONTO")
+
+    cap = None
+    estado_ir_anterior = None
+    momento_deteccao_ir = 0.0
+    candidata_atual = None
+    votos = 0
+    votos_duplicada = 0
+    carta_confirmada = False
+    duplicada_notificada = None
+
+    rx, ry, rw, rh = ROI_NUMERO
+    nx, ny, nw, nh = ROI_NAIPE
+
+    try:
+        while True:
+            with lock_estado:
+                rodando = estado["rodando"]
+                quer_camera = estado["quer_camera"]
+                cartas_usadas = set(estado["cartas_usadas"])
+                resetar = estado["resetar_leitura"]
+                if resetar:
+                    estado["resetar_leitura"] = False
+
+            if not rodando:
+                break
+
+            if resetar:
+                candidata_atual = None
+                votos = 0
+                votos_duplicada = 0
+                carta_confirmada = False
+                duplicada_notificada = None
+
+            if quer_camera and cap is None:
+                try:
+                    from picamera2 import Picamera2
+
+                    cap = Picamera2()
+                    cap.configure(
+                        cap.create_video_configuration(
+                            main={"size": (640, 480), "format": "RGB888"}
+                        )
+                    )
+                    cap.start()
+                    time.sleep(1.0)
+                    hw.ligar()
+
+                    estado_ir_anterior = None
+                    candidata_atual = None
+                    votos = 0
+                    votos_duplicada = 0
+                    carta_confirmada = False
+                    duplicada_notificada = None
+                    evento("CAMERA_LIGADA")
+                except Exception as e:
+                    log(f"Falha ao ligar câmera: {e}")
+                    evento(f"ERRO;Falha ao ligar câmera: {e}")
+                    with lock_estado:
+                        estado["quer_camera"] = False
+                    time.sleep(0.5)
+                    continue
+
+            elif not quer_camera:
+                if estado_ir_anterior is not None:
+                    hw.desligar()
+                    estado_ir_anterior = None
+                    candidata_atual = None
+                    votos = 0
+                    votos_duplicada = 0
+                    carta_confirmada = False
+                    duplicada_notificada = None
+                    evento("CAMERA_DESLIGADA")
+                time.sleep(0.12)
+                continue
+
+            if cap is None:
+                time.sleep(0.1)
+                continue
+
+            carta_presente = hw.carta_no_sensor
+
+            if carta_presente != estado_ir_anterior:
+                if carta_presente:
+                    momento_deteccao_ir = time.monotonic()
+                    log("[IR] Carta entrou no scanner. Aguardando estabilizar...")
+                else:
+                    if estado_ir_anterior is not None:
+                        log("[IR] Carta removida do scanner.")
+                        evento("CARTA_REMOVIDA")
+                candidata_atual = None
+                votos = 0
+                votos_duplicada = 0
+                carta_confirmada = False
+                duplicada_notificada = None
+                estado_ir_anterior = carta_presente
+
+            if not carta_presente or carta_confirmada:
+                time.sleep(0.03)
+                continue
+
+            if (time.monotonic() - momento_deteccao_ir) < TEMPO_ESTABILIZACAO:
+                time.sleep(0.02)
+                continue
+
+            try:
+                bruto = cap.capture_array("main")
+            except Exception as e:
+                log(f"ERRO ao capturar frame: {e}")
+                time.sleep(0.05)
+                continue
+
+            frame = orientar(bruto)
+            rec_num = frame[ry : ry + rh, rx : rx + rw]
+            rec_nai = frame[ny : ny + nh, nx : nx + nw]
+
+            res_v = extrair_simbolo(rec_num)
+            res_n = extrair_simbolo(rec_nai)
+
+            valor = (
+                prever(svm_valores, NOMES_VALORES, res_v[0])
+                if res_v is not None
+                else "?"
+            )
+            naipe = "?"
+            if res_n is not None:
+                img_n, is_red = res_n
+                naipe = (
+                    prever(svm_vermelhos, NOMES_NAIPES_VERMELHOS, img_n)
+                    if is_red
+                    else prever(svm_pretos, NOMES_NAIPES_PRETOS, img_n)
+                )
+
+            if valor != "?" and naipe != "?":
+                codigo = traduzir_codigo(valor, naipe)
+                leitura = (valor, naipe)
+
+                # Bloqueio inteligente de carta já usada na rodada:
+                # descarta falso positivo momentâneo; só avisa duplicata se persistir
+                if codigo in cartas_usadas:
+                    votos = 0
+                    if leitura == candidata_atual:
+                        votos_duplicada += 1
+                    else:
+                        candidata_atual = leitura
+                        votos_duplicada = 1
+
+                    if (
+                        votos_duplicada >= VOTOS_NECESSARIOS
+                        and duplicada_notificada != codigo
+                    ):
+                        duplicada_notificada = codigo
+                        log(f"[SCANNER] Carta duplicada bloqueada: {valor} de {naipe}")
+                        evento(f"DUPLICADA;{valor};{naipe}")
+                else:
+                    votos_duplicada = 0
+                    duplicada_notificada = None
+                    if leitura == candidata_atual:
+                        votos += 1
+                    else:
+                        candidata_atual = leitura
+                        votos = 1
+
+                    if votos >= VOTOS_NECESSARIOS:
+                        carta_confirmada = True
+                        log(f"[SCANNER] Carta confirmada: {valor} de {naipe}")
+                        evento(f"CARTA;{valor};{naipe}")
+            else:
+                candidata_atual = None
+                votos = 0
+                votos_duplicada = 0
+
+            time.sleep(0.03)
+    finally:
+        if cap is not None:
+            cap.stop()
+            cap.close()
+        hw.fechar()
+
+
+if __name__ == "__main__":
+    main()
+
+=== ./servidor_pi/teste_pcb_web.py ===
+#!/usr/bin/env python3
+"""Teste isolado de PCB (IR + 2 LEDs) e Câmera CSI com preview ao vivo no navegador.
+
+Uso (dentro de ~/PokerTable/servidor_pi):
+    .venv/bin/python teste_pcb_web.py
+    .venv/bin/python teste_pcb_web.py --ir-high
+    .venv/bin/python teste_pcb_web.py --porta 8080 --limiar 100 --limiar-vermelho 30
+    .venv/bin/python teste_pcb_web.py --sem-vcc-ir --forcar-led
+"""
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import sys
+import threading
+import time
+
+import cv2
+import numpy as np
+from gpiozero import DigitalInputDevice, DigitalOutputDevice
+from picamera2 import Picamera2
+
+# ==============================================================================
+# CONFIGURAÇÕES DE HARDWARE E VISÃO COMPUTACIONAL
+# ==============================================================================
+# Pinos BCM (físicos: 37 -> GPIO 26, 38 -> GPIO 20, 35 -> GPIO 19, 33 -> GPIO 13)
+PINOS_LED = (26, 20)
+PINO_VCC_IR = 19
+PINO_DO_IR = 13
+
+TEMPO_ESTABILIZACAO = 2.0
+VOTOS_NECESSARIOS = 7
+
+ROI_NUMERO = (80, 263, 79, 91)
+ROI_NAIPE = (73, 353, 76, 90)
+
+LIMIAR_PRESENCA = 100.0
+LIMIAR_VERMELHO = 30.0
+AREA_MIN = 15.0
+LADO = 32
+
+NOMES_VALORES = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
+NOMES_NAIPES_VERMELHOS = ["Copas", "Ouros"]
+NOMES_NAIPES_PRETOS = ["Espadas", "Paus"]
+
+HOG_DESCRIPTOR = cv2.HOGDescriptor((LADO, LADO), (16, 16), (8, 8), (8, 8), 9)
+
+PAGINA_HTML = """<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>PokerTable - Teste PCB e Câmera</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 20px;
+      background: #121212;
+      color: #f0f0f0;
+      font-family: sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    h2 { margin: 0 0 12px 0; font-size: 18px; }
+    img {
+      border: 2px solid #333;
+      border-radius: 6px;
+      max-width: 100%;
+      height: auto;
+      background: #000;
+    }
+    p { color: #aaa; font-size: 13px; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <h2>Teste de PCB (IR + LEDs 26/20) e Leitura de Cartas</h2>
+  <img src="/stream.mjpg" alt="Stream da câmera">
+  <p>Azul = ROI Número | Vermelho = ROI Naipe</p>
+</body>
+</html>
+""".encode("utf-8")
+
+
+class GrupoLEDs:
+    def __init__(self, pinos: tuple[int, ...], initial_value: bool = False):
+        self.leds: list[DigitalOutputDevice] = []
+        try:
+            for p in pinos:
+                self.leds.append(DigitalOutputDevice(p, initial_value=initial_value))
+        except Exception:
+            self.close()
+            raise
+
+    def on(self) -> None:
+        for d in self.leds:
+            d.on()
+
+    def off(self) -> None:
+        for d in self.leds:
+            d.off()
+
+    @property
+    def is_active(self) -> bool:
+        return any(d.is_active for d in self.leds)
+
+    def close(self) -> None:
+        for d in self.leds:
+            try:
+                d.off()
+                d.close()
+            except Exception:
+                pass
+        self.leds.clear()
+
+
+class BufferStream:
+    def __init__(self):
+        self.frame_jpeg: bytes | None = None
+        self.rodando = True
+        self.cond = threading.Condition()
+
+    def atualizar(self, jpeg_bytes: bytes) -> None:
+        with self.cond:
+            self.frame_jpeg = jpeg_bytes
+            self.cond.notify_all()
+
+    def encerrar(self) -> None:
+        with self.cond:
+            self.rodando = False
+            self.cond.notify_all()
+
+
+class ServidorMJPEG(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def criar_handler(buffer_stream: BufferStream):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            if self.path in ("/", "/index.html"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(PAGINA_HTML)))
+                self.end_headers()
+                self.wfile.write(PAGINA_HTML)
+                return
+
+            if self.path.startswith("/stream.mjpg"):
+                self.send_response(200)
+                self.send_header("Age", "0")
+                self.send_header("Cache-Control", "no-cache, private")
+                self.send_header("Pragma", "no-cache")
+                self.send_header(
+                    "Content-Type", "multipart/x-mixed-replace; boundary=FRAME"
+                )
+                self.end_headers()
+                try:
+                    ultimo_enviado = None
+                    while buffer_stream.rodando:
+                        with buffer_stream.cond:
+                            buffer_stream.cond.wait_for(
+                                lambda: (
+                                    not buffer_stream.rodando
+                                    or (
+                                        buffer_stream.frame_jpeg is not None
+                                        and buffer_stream.frame_jpeg is not ultimo_enviado
+                                    )
+                                ),
+                                timeout=1.0,
+                            )
+                            if not buffer_stream.rodando:
+                                break
+                            frame = buffer_stream.frame_jpeg
+
+                        if frame is None or frame is ultimo_enviado:
+                            continue
+                        ultimo_enviado = frame
+
+                        self.wfile.write(b"--FRAME\r\n")
+                        self.send_header("Content-Type", "image/jpeg")
+                        self.send_header("Content-Length", str(len(frame)))
+                        self.end_headers()
+                        self.wfile.write(frame)
+                        self.wfile.write(b"\r\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
+
+            self.send_error(404)
+
+    return Handler
+
+
+def orientar(bruto):
+    girado = cv2.rotate(bruto, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    return cv2.flip(girado, 1)
+
+
+def calcular_hog(img):
+    return HOG_DESCRIPTOR.compute(img).reshape(1, -1)
+
+
+def extrair_simbolo(recorte, limiar_presenca: float, limiar_vermelho: float):
+    cinza = cv2.cvtColor(recorte, cv2.COLOR_BGR2GRAY)
+    brilho = float(cv2.mean(cinza)[0])
+    if brilho < limiar_presenca:
+        return None, brilho, 0.0
+
+    cinza_blur = cv2.GaussianBlur(cinza, (3, 3), 0)
+    _, binaria = cv2.threshold(
+        cinza_blur, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU
+    )
+
+    contornos = cv2.findContours(binaria, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[
+        -2
+    ]
+
+    area_max = 0.5 * recorte.shape[0] * recorte.shape[1]
+    x_min, y_min, x_max, y_max = 9999, 9999, -1, -1
+    achou = False
+
+    for c in contornos:
+        a = cv2.contourArea(c)
+        if a < AREA_MIN or a > area_max:
+            continue
+        x, y, w, h = cv2.boundingRect(c)
+        x_min = min(x_min, x)
+        y_min = min(y_min, y)
+        x_max = max(x_max, x + w)
+        y_max = max(y_max, y + h)
+        achou = True
+
+    if not achou:
+        return None, brilho, 0.0
+
+    tinta = binaria[y_min:y_max, x_min:x_max]
+    lado_sq = max(tinta.shape[1], tinta.shape[0])
+    margem = max(2, lado_sq // 8)
+
+    quadrado = np.zeros((lado_sq + 2 * margem, lado_sq + 2 * margem), dtype=np.uint8)
+    ox = margem + (lado_sq - tinta.shape[1]) // 2
+    oy = margem + (lado_sq - tinta.shape[0]) // 2
+    quadrado[oy : oy + tinta.shape[0], ox : ox + tinta.shape[1]] = tinta
+
+    img_redim = cv2.resize(quadrado, (LADO, LADO), interpolation=cv2.INTER_AREA)
+
+    mascara = binaria[y_min:y_max, x_min:x_max]
+    recorte_roi = recorte[y_min:y_max, x_min:x_max]
+    b, g, r, _ = cv2.mean(recorte_roi, mask=mascara)
+    score_vermelho = float(r - 0.5 * (b + g))
+    vermelho = score_vermelho > limiar_vermelho
+
+    return (img_redim, vermelho), brilho, score_vermelho
+
+
+def prever(modelo, nomes, img) -> str:
+    caracteristicas = np.float32(calcular_hog(img))
+    _, r = modelo.predict(caracteristicas)
+    i = int(r[0][0])
+    return nomes[i] if 0 <= i < len(nomes) else "?"
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Teste de PCB (IR + 2 LEDs) e Câmera CSI com stream HTTP."
+    )
+    parser.add_argument(
+        "--ir-high",
+        action="store_true",
+        help="Define o sensor IR como ativo em nível ALTO (padrão: BAIXO).",
+    )
+    parser.add_argument(
+        "--sem-vcc-ir",
+        action="store_true",
+        help="Não usa GPIO 19 (use se o VCC do IR estiver no 3,3V fixo).",
+    )
+    parser.add_argument(
+        "--host",
+        default="0.0.0.0",
+        help="Endereço de escuta do servidor HTTP (padrão: 0.0.0.0).",
+    )
+    parser.add_argument(
+        "--porta",
+        type=int,
+        default=8080,
+        help="Porta HTTP do stream (padrão: 8080).",
+    )
+    parser.add_argument(
+        "--limiar",
+        type=float,
+        default=LIMIAR_PRESENCA,
+        help=f"Limiar de brilho mínimo para presença de símbolo (padrão: {LIMIAR_PRESENCA}).",
+    )
+    parser.add_argument(
+        "--limiar-vermelho",
+        type=float,
+        default=LIMIAR_VERMELHO,
+        help=f"Limiar de R - 0.5*(B+G) para tinta vermelha (padrão: {LIMIAR_VERMELHO}).",
+    )
+    parser.add_argument(
+        "--forcar-led",
+        action="store_true",
+        help="Mantém os LEDs sempre ligados para facilitar alinhamento no navegador.",
+    )
+    args = parser.parse_args()
+
+    print("=== TESTE DE PCB (IR + LEDs 26/20) + STREAM NO NAVEGADOR ===", flush=True)
+
+    pasta_modelos = Path(__file__).resolve().parent / "modelos"
+    try:
+        svm_valores = cv2.ml.SVM_load(str(pasta_modelos / "modelo_valores.xml"))
+        svm_vermelhos = cv2.ml.SVM_load(
+            str(pasta_modelos / "modelo_naipes_vermelhos.xml")
+        )
+        svm_pretos = cv2.ml.SVM_load(str(pasta_modelos / "modelo_naipes_pretos.xml"))
+        if svm_valores.empty() or svm_vermelhos.empty() or svm_pretos.empty():
+            raise FileNotFoundError("Um ou mais arquivos XML estão vazios ou ausentes.")
+        print(f"[OK] Modelos SVM carregados de: {pasta_modelos}", flush=True)
+    except Exception as e:
+        print(f"[ERRO] Falha ao carregar modelos XML: {e}", flush=True)
+        sys.exit(1)
+
+    buffer_stream = BufferStream()
+    servidor_http = None
+    leds = None
+    vcc_ir = None
+    sensor_ir = None
+    cap = None
+
+    try:
+        servidor_http = ServidorMJPEG(
+            (args.host, args.porta), criar_handler(buffer_stream)
+        )
+        threading.Thread(target=servidor_http.serve_forever, daemon=True).start()
+        print(
+            f"[OK] Stream HTTP ativo em http://{args.host}:{args.porta}/ "
+            f"(ou http://localhost:{args.porta}/ via túnel SSH)",
+            flush=True,
+        )
+
+        leds = GrupoLEDs(PINOS_LED, initial_value=args.forcar_led)
+        if not args.sem_vcc_ir:
+            vcc_ir = DigitalOutputDevice(PINO_VCC_IR, initial_value=True)
+        sensor_ir = DigitalInputDevice(
+            PINO_DO_IR, pull_up=None, active_state=args.ir_high
+        )
+        time.sleep(0.15)
+        print(
+            f"[OK] GPIO pronto | LEDs={PINOS_LED} ({'FORÇADO ON' if args.forcar_led else 'DESLIGADOS'}) | "
+            f"VCC_IR={'3.3V fixo' if args.sem_vcc_ir else PINO_VCC_IR} | "
+            f"DO_IR={PINO_DO_IR} (active_high={args.ir_high})",
+            flush=True,
+        )
+
+        cap = Picamera2()
+        cap.configure(
+            cap.create_video_configuration(main={"size": (640, 480), "format": "RGB888"})
+        )
+        cap.start()
+        time.sleep(0.8)
+        print("[OK] Câmera CSI iniciada.", flush=True)
+        print("\nAproxime uma carta do leitor (Ctrl+C para encerrar)...\n", flush=True)
+
+        rx, ry, rw, rh = ROI_NUMERO
+        nx, ny, nw, nh = ROI_NAIPE
+
+        estado_ir_anterior = None
+        momento_entrada = 0.0
+        candidata_atual = None
+        votos = 0
+        carta_confirmada = False
+        ultimo_log = 0.0
+        ultimo_score_verm = 0.0
+
+        while True:
+            carta_presente = sensor_ir.is_active
+
+            if carta_presente != estado_ir_anterior:
+                if carta_presente:
+                    leds.on()
+                    momento_entrada = time.monotonic()
+                    print(
+                        ">>> [IR] Carta detectada! LEDs LIGADOS. Estabilizando câmera...",
+                        flush=True,
+                    )
+                else:
+                    if not args.forcar_led:
+                        leds.off()
+                    if estado_ir_anterior is not None:
+                        print(
+                            "--- [IR] Carta removida! LEDs DESLIGADOS. Aguardando próxima carta...\n",
+                            flush=True,
+                        )
+                    else:
+                        print("--- [IR] Leitor vazio. LEDs DESLIGADOS.", flush=True)
+
+                candidata_atual = None
+                votos = 0
+                carta_confirmada = False
+                ultimo_log = 0.0
+                ultimo_score_verm = 0.0
+                estado_ir_anterior = carta_presente
+
+            bruto = cap.capture_array("main")
+            frame = orientar(bruto)
+            rec_num = frame[ry : ry + rh, rx : rx + rw]
+            rec_nai = frame[ny : ny + nh, nx : nx + nw]
+
+            brilho_v = float(cv2.mean(cv2.cvtColor(rec_num, cv2.COLOR_BGR2GRAY))[0])
+            brilho_n = float(cv2.mean(cv2.cvtColor(rec_nai, cv2.COLOR_BGR2GRAY))[0])
+
+            texto_status = "Aguardando IR..."
+            cor_status = (0, 165, 255)  # Laranja
+
+            if carta_presente:
+                if (time.monotonic() - momento_entrada) < TEMPO_ESTABILIZACAO:
+                    texto_status = "Estabilizando..."
+                    cor_status = (0, 255, 255)
+                elif carta_confirmada and candidata_atual is not None:
+                    texto_status = (
+                        f"CONFIRMADA: {candidata_atual[0]} de {candidata_atual[1]}"
+                    )
+                    cor_status = (0, 255, 0)
+                else:
+                    res_v, brilho_v, _ = extrair_simbolo(
+                        rec_num, args.limiar, args.limiar_vermelho
+                    )
+                    res_n, brilho_n, score_verm = extrair_simbolo(
+                        rec_nai, args.limiar, args.limiar_vermelho
+                    )
+                    ultimo_score_verm = score_verm
+
+                    valor = (
+                        prever(svm_valores, NOMES_VALORES, res_v[0])
+                        if res_v is not None
+                        else "?"
+                    )
+                    naipe = "?"
+                    cor_detectada = "-"
+                    if res_n is not None:
+                        img_n, is_red = res_n
+                        cor_detectada = "VERM" if is_red else "PRET"
+                        naipe = (
+                            prever(svm_vermelhos, NOMES_NAIPES_VERMELHOS, img_n)
+                            if is_red
+                            else prever(svm_pretos, NOMES_NAIPES_PRETOS, img_n)
+                        )
+
+                    if valor != "?" and naipe != "?":
+                        leitura = (valor, naipe)
+                        if leitura == candidata_atual:
+                            votos += 1
+                        else:
+                            candidata_atual = leitura
+                            votos = 1
+
+                        texto_status = (
+                            f"Lendo: {valor} de {naipe} ({votos}/{VOTOS_NECESSARIOS})"
+                        )
+                        cor_status = (0, 255, 255)
+
+                        print(
+                            f"    [Leitura {votos}/{VOTOS_NECESSARIOS}] {valor} de {naipe} "
+                            f"({cor_detectada}, verm={score_verm:.1f}, "
+                            f"brilho={brilho_v:.0f}/{brilho_n:.0f})",
+                            flush=True,
+                        )
+
+                        if votos >= VOTOS_NECESSARIOS:
+                            carta_confirmada = True
+                            print(
+                                f"\n*** CARTA CONFIRMADA: {valor} de {naipe} ***\n"
+                                "    (Afaste a carta para desligar os LEDs e ler a próxima)\n",
+                                flush=True,
+                            )
+                    else:
+                        candidata_atual = None
+                        votos = 0
+                        texto_status = f"Sem simbolo ({valor}/{naipe})"
+                        cor_status = (0, 0, 255)
+                        agora = time.monotonic()
+                        if (agora - ultimo_log) >= 0.5:
+                            print(
+                                f"    [Sem símbolo] valor={valor}, naipe={naipe} | "
+                                f"brilho={brilho_v:.1f}/{brilho_n:.1f} (min={args.limiar}) | "
+                                f"verm={score_verm:.1f}",
+                                flush=True,
+                            )
+                            ultimo_log = agora
+
+            frame_debug = frame.copy()
+            cv2.rectangle(frame_debug, (rx, ry), (rx + rw, ry + rh), (255, 0, 0), 2)
+            cv2.rectangle(frame_debug, (nx, ny), (nx + nw, ny + nh), (0, 0, 255), 2)
+
+            ir_txt = "CARTA" if carta_presente else "VAZIO"
+            led_txt = "ON" if leds.is_active else "OFF"
+            cv2.putText(
+                frame_debug,
+                f"IR: {ir_txt} | LEDs: {led_txt}",
+                (12, 28),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                cor_status,
+                2,
+            )
+            cv2.putText(
+                frame_debug,
+                texto_status,
+                (12, 58),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                cor_status,
+                2,
+            )
+            cv2.putText(
+                frame_debug,
+                f"B:{brilho_v:.0f}/{brilho_n:.0f} (min:{args.limiar:.0f}) | Verm:{ultimo_score_verm:.0f} (>{args.limiar_vermelho:.0f})",
+                (12, 86),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.52,
+                (220, 220, 220),
+                1,
+            )
+
+            ok_jpg, buf = cv2.imencode(
+                ".jpg", frame_debug, [int(cv2.IMWRITE_JPEG_QUALITY), 80]
+            )
+            if ok_jpg:
+                buffer_stream.atualizar(buf.tobytes())
+
+            time.sleep(0.03)
+
+    except KeyboardInterrupt:
+        print("\nEncerrando teste...", flush=True)
+    finally:
+        buffer_stream.encerrar()
+        if servidor_http is not None:
+            servidor_http.shutdown()
+            servidor_http.server_close()
+        if cap is not None:
+            cap.stop()
+            cap.close()
+        if leds is not None:
+            leds.close()
+        if vcc_ir is not None:
+            vcc_ir.off()
+            vcc_ir.close()
+        if sensor_ir is not None:
+            sensor_ir.close()
+        print("[OK] Servidor HTTP, LEDs, IR e câmera encerrados.", flush=True)
+
+
+if __name__ == "__main__":
+    main()
+
 === ./servidor_pi/interface.py ===
 #!/usr/bin/env python3
 import queue
@@ -2383,7 +3416,7 @@ class ScrollableTouchFrame(tk.Frame):
 
     def __init__(self, master, bg=COR_BG, **kwargs):
         super().__init__(master, bg=bg, **kwargs)
-        self.canvas = tk.Canvas(self, bg=bg, bd=0, highlightthickness=0)
+        self.canvas = tk.Canvas(self, bg=bg, bd=0, highlightthickness=0, width=1, height=1)
         self.scrollbar = tk.Scrollbar(
             self, orient="vertical", command=self.canvas.yview, width=10
         )
@@ -2475,6 +3508,7 @@ class InterfacePokerLCD:
 
         self._renderizar_estado()
         self._processar_fila_ui()
+        self._atualizar_ip_periodico()
 
         modo_mouse = "--mouse" in sys.argv
         self.root.title("PokerTable Central")
@@ -2927,6 +3961,12 @@ class InterfacePokerLCD:
         f = tk.Frame(self.root, bg=COR_BG)
         self.frame_showdown = f
 
+        f.grid_columnconfigure(0, weight=1)
+        f.grid_rowconfigure(0, weight=0)  # Título
+        f.grid_rowconfigure(1, weight=0)  # Cartas da mesa
+        f.grid_rowconfigure(2, weight=1)  # Resultado e saldos (expande/encolhe)
+        f.grid_rowconfigure(3, weight=0)  # Rodapé (Encerrar / Nova Rodada - fixo)
+
         self.lbl_show_titulo = tk.Label(
             f,
             text="RESULTADO DA RODADA",
@@ -2934,16 +3974,16 @@ class InterfacePokerLCD:
             bg=COR_BG,
             font=("DejaVu Sans", 12, "bold"),
         )
-        self.lbl_show_titulo.pack(pady=(5, 2))
+        self.lbl_show_titulo.grid(row=0, column=0, sticky="ew", pady=(5, 2))
 
         self.row_cartas_show = tk.Frame(f, bg=COR_BG)
-        self.row_cartas_show.pack(pady=2)
+        self.row_cartas_show.grid(row=1, column=0, pady=2)
 
         self.scroll_showdown = ScrollableTouchFrame(f, bg=COR_BG)
-        self.scroll_showdown.pack(fill="both", expand=True, padx=6, pady=3)
+        self.scroll_showdown.grid(row=2, column=0, sticky="nsew", padx=6, pady=3)
 
         rodape = tk.Frame(f, bg=COR_BG, height=48)
-        rodape.pack(fill="x", padx=8, pady=(2, 6))
+        rodape.grid(row=3, column=0, sticky="ew", padx=8, pady=(2, 6))
         rodape.pack_propagate(False)
 
         tk.Button(
@@ -2975,9 +4015,15 @@ class InterfacePokerLCD:
     # =========================================================================
     # TELA 7: PLACAR FINAL DA SESSÃO
     # =========================================================================
+
     def _criar_tela_placar(self):
         f = tk.Frame(self.root, bg=COR_BG)
         self.frame_placar = f
+
+        f.grid_columnconfigure(0, weight=1)
+        f.grid_rowconfigure(0, weight=0)  # Título
+        f.grid_rowconfigure(1, weight=1)  # Ranking (expande/encolhe)
+        f.grid_rowconfigure(2, weight=0)  # Botão Voltar (fixo)
 
         tk.Label(
             f,
@@ -2985,10 +4031,10 @@ class InterfacePokerLCD:
             fg="#FFD54F",
             bg=COR_BG,
             font=("DejaVu Sans", 13, "bold"),
-        ).pack(pady=(6, 4))
+        ).grid(row=0, column=0, sticky="ew", pady=(6, 4))
 
         self.scroll_placar = ScrollableTouchFrame(f, bg=COR_BG)
-        self.scroll_placar.pack(fill="both", expand=True, padx=6, pady=2)
+        self.scroll_placar.grid(row=1, column=0, sticky="nsew", padx=6, pady=2)
 
         tk.Button(
             f,
@@ -3001,7 +4047,7 @@ class InterfacePokerLCD:
             bd=0,
             highlightthickness=0,
             height=2,
-        ).pack(fill="x", padx=12, pady=8)
+        ).grid(row=2, column=0, sticky="ew", padx=12, pady=8)
 
     # =========================================================================
     # OVERLAY GLOBAL DE CONFIRMAÇÃO DE DESLIGAMENTO
@@ -3080,6 +4126,16 @@ class InterfacePokerLCD:
         if atualizar:
             self._renderizar_estado()
         self.root.after(60, self._processar_fila_ui)
+
+    def _atualizar_ip_periodico(self):
+        novo_ip = obter_ip_local()
+        if novo_ip != self.ip_local:
+            self.ip_local = novo_ip
+            if self.tela_ativa == "LOBBY":
+                self.lbl_header_titulo.config(text=f"LOBBY • {self.ip_local}:5000")
+        # Enquanto ainda estiver em 127.0.0.1, verifica a cada 2s; depois a cada 10s
+        intervalo = 2000 if self.ip_local == "127.0.0.1" else 10000
+        self.root.after(intervalo, self._atualizar_ip_periodico)
 
     def _renderizar_estado(self):
         s = self.servidor.obter_snapshot()
@@ -4648,6 +5704,1674 @@ if __name__ == "__main__":
     InterfacePokerLCD(root)
     root.mainloop()
 
+=== ./servidor_pi/coleta_web.py ===
+#!/usr/bin/env python3
+"""Coleta de dataset via navegador com Picamera2, IR, LEDs (GPIO 26 e 20), cor e limite por classe.
+
+Uso (dentro de ~/PokerTable/servidor_pi):
+    .venv/bin/python coleta_web.py
+    .venv/bin/python coleta_web.py --ir-high
+    .venv/bin/python coleta_web.py --max-por-classe 80 --limiar 100 --limiar-vermelho 30
+    .venv/bin/python coleta_web.py --sem-vcc-ir   # se o VCC do IR estiver no 3,3V fixo
+"""
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import threading
+import time
+from urllib.parse import parse_qs, urlparse
+
+import cv2
+import numpy as np
+from gpiozero import DigitalInputDevice, DigitalOutputDevice
+from picamera2 import Picamera2
+
+# ==============================================================================
+# CONFIGURAÇÕES (MANTENHA IGUAL NO scanner_integrado.py)
+# ==============================================================================
+PINOS_LED = (26, 20)  # físicos: 37 -> GPIO 26, 38 -> GPIO 20
+PINO_VCC_IR = 19      # físico: 35
+PINO_DO_IR = 13       # físico: 33
+
+TEMPO_ESTABILIZACAO = 0.50
+INTERVALO_GRAVACAO = 0.08  # segundos entre fotos da rajada
+TAM_RAJADA = 20
+MAX_POR_CLASSE = 80
+
+LADO = 32
+LIMIAR_PRESENCA = 100.0
+LIMIAR_VERMELHO = 30.0
+AREA_MIN = 15.0
+
+ROI_NUMERO = (80, 263, 79, 91)
+ROI_NAIPE = (73, 353, 76, 90)
+
+CLASSES_VALORES = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
+CLASSES_NAIPES = ["Copas", "Ouros", "Espadas", "Paus"]
+
+
+class GrupoLEDs:
+    def __init__(self, pinos: tuple[int, ...], initial_value: bool = False):
+        self.leds: list[DigitalOutputDevice] = []
+        try:
+            for p in pinos:
+                self.leds.append(DigitalOutputDevice(p, initial_value=initial_value))
+        except Exception:
+            self.close()
+            raise
+
+    def on(self) -> None:
+        for d in self.leds:
+            d.on()
+
+    def off(self) -> None:
+        for d in self.leds:
+            d.off()
+
+    @property
+    def is_active(self) -> bool:
+        return any(d.is_active for d in self.leds)
+
+    def close(self) -> None:
+        for d in self.leds:
+            try:
+                d.off()
+                d.close()
+            except Exception:
+                pass
+        self.leds.clear()
+
+
+# ==============================================================================
+# PRÉ-PROCESSAMENTO (IDÊNTICO AO scanner_integrado.py)
+# ==============================================================================
+def orientar(bruto):
+    girado = cv2.rotate(bruto, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    return cv2.flip(girado, 1)
+
+
+def extrair_simbolo(recorte, limiar_presenca: float, limiar_vermelho: float):
+    """Retorna ((img 32x32, vermelho), brilho, score_vermelho) ou (None, brilho, 0.0)."""
+    cinza = cv2.cvtColor(recorte, cv2.COLOR_BGR2GRAY)
+    brilho = float(cv2.mean(cinza)[0])
+    if brilho < limiar_presenca:
+        return None, brilho, 0.0
+
+    cinza_blur = cv2.GaussianBlur(cinza, (3, 3), 0)
+    _, binaria = cv2.threshold(
+        cinza_blur, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU
+    )
+
+    contornos = cv2.findContours(binaria, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[
+        -2
+    ]
+
+    area_max = 0.5 * recorte.shape[0] * recorte.shape[1]
+    caixa = None
+    for c in contornos:
+        area = cv2.contourArea(c)
+        if area < AREA_MIN or area > area_max:
+            continue
+        x, y, w, h = cv2.boundingRect(c)
+        if caixa is None:
+            caixa = (x, y, x + w, y + h)
+        else:
+            caixa = (
+                min(caixa[0], x),
+                min(caixa[1], y),
+                max(caixa[2], x + w),
+                max(caixa[3], y + h),
+            )
+    if caixa is None:
+        return None, brilho, 0.0
+
+    x0, y0, x1, y1 = caixa
+    tinta = binaria[y0:y1, x0:x1]
+    h, w = tinta.shape
+    lado = max(w, h)
+    margem = max(2, lado // 8)
+    quadrado = np.zeros((lado + 2 * margem, lado + 2 * margem), dtype=np.uint8)
+    ox = margem + (lado - w) // 2
+    oy = margem + (lado - h) // 2
+    quadrado[oy : oy + h, ox : ox + w] = tinta
+    img = cv2.resize(quadrado, (LADO, LADO), interpolation=cv2.INTER_AREA)
+
+    b, g, r, _ = cv2.mean(recorte[y0:y1, x0:x1], mask=binaria[y0:y1, x0:x1])
+    score_vermelho = float(r - 0.5 * (b + g))
+    vermelho = score_vermelho > limiar_vermelho
+    return (img, vermelho), brilho, score_vermelho
+
+
+def contar_imagens(pasta: Path) -> int:
+    return len(list(pasta.glob("*.png"))) if pasta.is_dir() else 0
+
+
+def novo_caminho(pasta: Path) -> Path:
+    pasta.mkdir(parents=True, exist_ok=True)
+    i = 0
+    while (pasta / f"{i}.png").exists():
+        i += 1
+    return pasta / f"{i}.png"
+
+
+# ==============================================================================
+# INTERFACE WEB (HTML + STREAM MJPEG)
+# ==============================================================================
+PAGINA_HTML = """<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>PokerTable - Coleta de Dataset (Com Cor)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 16px;
+      background: #121212; color: #f0f0f0;
+      font-family: system-ui, sans-serif;
+    }
+    .layout {
+      display: flex; flex-wrap: wrap; gap: 16px;
+      max-width: 1200px; margin: 0 auto; align-items: flex-start;
+    }
+    .video-box { flex: 1 1 520px; }
+    .video-box img {
+      width: 100%; max-width: 680px; border: 2px solid #333;
+      border-radius: 8px; background: #000; display: block;
+    }
+    .painel {
+      flex: 0 0 360px; background: #1e1e1e; padding: 14px;
+      border-radius: 8px; border: 1px solid #2e2e2e;
+    }
+    h2 { margin: 0 0 10px 0; font-size: 18px; }
+    .row { display: flex; gap: 8px; margin-bottom: 10px; }
+    button {
+      border: none; border-radius: 6px; padding: 9px 10px;
+      font-weight: 600; cursor: pointer; color: #fff; background: #37474f;
+      font-size: 13px;
+    }
+    button:hover { filter: brightness(1.12); }
+    button.ativo { background: #1976d2; outline: 2px solid #90caf9; }
+    button.gravar { background: #2e7d32; flex: 1; font-size: 14px; padding: 12px; }
+    button.desfazer { background: #c62828; }
+    button.sec { background: #455a64; flex: 1; }
+    .grid {
+      display: grid; grid-template-columns: repeat(4, 1fr);
+      gap: 6px; margin-bottom: 12px;
+    }
+    .grid.naipes { grid-template-columns: repeat(2, 1fr); }
+    .cls-btn { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+    .cls-btn small { font-weight: 400; font-size: 11px; color: #cfd8dc; }
+    .cls-btn.ok { background: #263238; border: 1px solid #4caf50; }
+    .status {
+      background: #141414; padding: 10px; border-radius: 6px;
+      font-size: 13px; line-height: 1.5; margin-bottom: 10px;
+      border: 1px solid #2a2a2a;
+    }
+    .erro-cor { color: #ff5252; font-weight: 700; }
+    .dica { font-size: 12px; color: #9e9e9e; margin-top: 8px; line-height: 1.4; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <div class="video-box">
+      <img src="/stream.mjpg" alt="Câmera + Prévia 32x32">
+    </div>
+    <div class="painel">
+      <h2>Coleta com Cor (IR + LEDs 26/20)</h2>
+      <div class="row">
+        <button id="btn-valores" class="sec" onclick="cmd('modo', 'valores')">1. Valores (13)</button>
+        <button id="btn-naipes" class="sec" onclick="cmd('modo', 'naipes')">2. Naipes (4)</button>
+      </div>
+      <div id="grid-classes" class="grid"></div>
+      <div class="row">
+        <button class="gravar" onclick="cmd('gravar', '')">Gravar 20 imgs (Espaço)</button>
+        <button class="desfazer" onclick="cmd('desfazer', '')">Desfazer (X)</button>
+      </div>
+      <div class="row">
+        <button class="sec" onclick="cmd('inverter_ir', '')">Inverter Lógica IR</button>
+      </div>
+      <div id="status" class="status">Carregando...</div>
+      <div class="dica">
+        <b>Atalhos no teclado:</b><br>
+        Valores: <code>a 2..9 0(10) j q k</code><br>
+        Naipes: <code>c</code>=Copas <code>o</code>=Ouros <code>e</code>=Espadas <code>p</code>=Paus<br>
+        <code>Espaço</code>=Gravar rajada | <code>x</code>=Desfazer última rajada<br>
+        Mínimo: 10 | Máximo por classe: <span id="lbl-max">80</span> imagens.
+      </div>
+    </div>
+  </div>
+  <script>
+    const TECLAS_V = {a:"A","2":"2","3":"3","4":"4","5":"5","6":"6","7":"7","8":"8","9":"9","0":"10",j:"J",q:"Q",k:"K"};
+    const TECLAS_N = {c:"Copas",o:"Ouros",e:"Espadas",p:"Paus"};
+    let modoAtual = "valores";
+
+    async function cmd(acao, valor) {
+      await fetch(`/api/cmd?acao=${encodeURIComponent(acao)}&valor=${encodeURIComponent(valor)}`, {method: "POST"});
+      atualizarStatus();
+    }
+
+    async function atualizarStatus() {
+      try {
+        const res = await fetch("/api/status");
+        const s = await res.json();
+        modoAtual = s.modo;
+
+        document.getElementById("lbl-max").textContent = s.max_por_classe;
+        document.getElementById("btn-valores").classList.toggle("ativo", s.modo === "valores");
+        document.getElementById("btn-naipes").classList.toggle("ativo", s.modo === "naipes");
+
+        const grid = document.getElementById("grid-classes");
+        grid.className = s.modo === "naipes" ? "grid naipes" : "grid";
+        grid.innerHTML = "";
+        for (const cls of s.classes) {
+          const qtd = s.contagens[cls] || 0;
+          const b = document.createElement("button");
+          b.className = "cls-btn" + (s.classe_atual === cls ? " ativo" : "") + (qtd >= s.max_por_classe ? " ok" : "");
+          b.innerHTML = `<span>${cls}</span><small>${qtd}/${s.max_por_classe}</small>`;
+          b.onclick = () => cmd("classe", cls);
+          grid.appendChild(b);
+        }
+
+        const corHtml = s.cor_ok
+          ? (s.vermelho ? "VERMELHO" : "PRETO")
+          : `<span class="erro-cor">COR NÃO BATE COM A CLASSE!</span>`;
+
+        document.getElementById("status").innerHTML =
+          `<b>Classe:</b> ${s.classe_atual || "(selecione)"}<br>` +
+          `<b>IR:</b> ${s.carta_presente ? "CARTA DETECTADA" : "VAZIO"} (active_high=${s.ir_high}) | <b>LEDs:</b> ${s.led_on ? "ON" : "OFF"}<br>` +
+          `<b>Brilho ROI:</b> ${s.brilho.toFixed(1)} (mín ${s.limiar.toFixed(0)})<br>` +
+          `<b>Cor tinta:</b> ${corHtml} | <b>Verm:</b> ${s.score_vermelho.toFixed(1)} (mín ${s.limiar_vermelho.toFixed(0)})<br>` +
+          `<b>Rajada:</b> ${s.rajada > 0 ? "Gravando... faltam " + s.rajada : "Parada"}<br>` +
+          `<b>Aviso:</b> ${s.msg}`;
+      } catch (e) {}
+    }
+
+    document.addEventListener("keydown", (e) => {
+      if (e.code === "Space") {
+        e.preventDefault();
+        cmd("gravar", "");
+        return;
+      }
+      const k = e.key.toLowerCase();
+      if (k === "x") {
+        cmd("desfazer", "");
+        return;
+      }
+      const mapa = modoAtual === "valores" ? TECLAS_V : TECLAS_N;
+      if (mapa[k]) {
+        cmd("classe", mapa[k]);
+      }
+    });
+
+    atualizarStatus();
+    setInterval(atualizarStatus, 350);
+  </script>
+</body>
+</html>
+""".encode("utf-8")
+
+
+class BufferStream:
+    def __init__(self):
+        self.frame_jpeg: bytes | None = None
+        self.rodando = True
+        self.cond = threading.Condition()
+
+    def atualizar(self, jpeg_bytes: bytes) -> None:
+        with self.cond:
+            self.frame_jpeg = jpeg_bytes
+            self.cond.notify_all()
+
+    def encerrar(self) -> None:
+        with self.cond:
+            self.rodando = False
+            self.cond.notify_all()
+
+
+class ServidorHTTP(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def criar_handler(
+    buffer_stream: BufferStream, estado: dict, lock: threading.Lock, raiz_dataset: Path
+):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def _enviar_json(self, dados: dict):
+            corpo = json.dumps(dados, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", str(len(corpo)))
+            self.end_headers()
+            self.wfile.write(corpo)
+
+        def do_GET(self):
+            parsed = urlparse(self.path)
+            if parsed.path in ("/", "/index.html"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(PAGINA_HTML)))
+                self.end_headers()
+                self.wfile.write(PAGINA_HTML)
+                return
+
+            if parsed.path == "/api/status":
+                with lock:
+                    modo = estado["modo"]
+                    classes = CLASSES_VALORES if modo == "valores" else CLASSES_NAIPES
+                    payload = {
+                        "modo": modo,
+                        "classes": classes,
+                        "classe_atual": estado["classe_atual"],
+                        "contagens": dict(estado["contagens"][modo]),
+                        "max_por_classe": estado["max_por_classe"],
+                        "rajada": estado["rajada"],
+                        "carta_presente": estado["carta_presente"],
+                        "led_on": estado["led_on"],
+                        "ir_high": estado["ir_high"],
+                        "brilho": estado["brilho"],
+                        "limiar": estado["limiar"],
+                        "score_vermelho": estado["score_vermelho"],
+                        "limiar_vermelho": estado["limiar_vermelho"],
+                        "vermelho": estado["vermelho"],
+                        "cor_ok": estado["cor_ok"],
+                        "msg": estado["msg"],
+                    }
+                self._enviar_json(payload)
+                return
+
+            if parsed.path == "/stream.mjpg":
+                self.send_response(200)
+                self.send_header("Age", "0")
+                self.send_header("Cache-Control", "no-cache, private")
+                self.send_header("Pragma", "no-cache")
+                self.send_header(
+                    "Content-Type", "multipart/x-mixed-replace; boundary=FRAME"
+                )
+                self.end_headers()
+                try:
+                    ultimo = None
+                    while buffer_stream.rodando:
+                        with buffer_stream.cond:
+                            buffer_stream.cond.wait_for(
+                                lambda: (
+                                    not buffer_stream.rodando
+                                    or (
+                                        buffer_stream.frame_jpeg is not None
+                                        and buffer_stream.frame_jpeg is not ultimo
+                                    )
+                                ),
+                                timeout=1.0,
+                            )
+                            if not buffer_stream.rodando:
+                                break
+                            frame = buffer_stream.frame_jpeg
+                        if frame is None or frame is ultimo:
+                            continue
+                        ultimo = frame
+                        self.wfile.write(b"--FRAME\r\n")
+                        self.send_header("Content-Type", "image/jpeg")
+                        self.send_header("Content-Length", str(len(frame)))
+                        self.end_headers()
+                        self.wfile.write(frame)
+                        self.wfile.write(b"\r\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
+
+            self.send_error(404)
+
+        def do_POST(self):
+            parsed = urlparse(self.path)
+            if parsed.path != "/api/cmd":
+                self.send_error(404)
+                return
+
+            params = parse_qs(parsed.query)
+            acao = params.get("acao", [""])[0]
+            valor = params.get("valor", [""])[0]
+
+            with lock:
+                if acao == "modo" and valor in ("valores", "naipes"):
+                    estado["modo"] = valor
+                    estado["classe_atual"] = ""
+                    estado["rajada"] = 0
+                    estado["msg"] = f"Modo alterado para {valor}. Escolha uma classe."
+
+                elif acao == "classe":
+                    validas = (
+                        CLASSES_VALORES
+                        if estado["modo"] == "valores"
+                        else CLASSES_NAIPES
+                    )
+                    if valor in validas:
+                        estado["classe_atual"] = valor
+                        estado["rajada"] = 0
+                        qtd = estado["contagens"][estado["modo"]].get(valor, 0)
+                        estado["msg"] = (
+                            f"Classe selecionada: {valor} ({qtd}/{estado['max_por_classe']})."
+                        )
+
+                elif acao == "gravar":
+                    classe = estado["classe_atual"]
+                    if not classe:
+                        estado["msg"] = "Selecione uma classe antes de gravar."
+                    else:
+                        modo = estado["modo"]
+                        atual = estado["contagens"][modo].get(classe, 0)
+                        restantes = estado["max_por_classe"] - atual
+                        if restantes <= 0:
+                            estado["rajada"] = 0
+                            estado["msg"] = (
+                                f"{classe} já atingiu o limite de {estado['max_por_classe']} imagens."
+                            )
+                        else:
+                            qtd_gravar = min(TAM_RAJADA, restantes)
+                            estado["rajada"] = qtd_gravar
+                            estado["lote"] = []
+                            estado["lote_modo"] = modo
+                            estado["lote_classe"] = classe
+                            estado["msg"] = (
+                                f"Rajada armada ({qtd_gravar} imgs) para {classe}. "
+                                "Aproxime a carta no leitor."
+                            )
+
+                elif acao == "desfazer":
+                    apagadas = 0
+                    for p in estado["lote"]:
+                        if p.exists():
+                            p.unlink(missing_ok=True)
+                            apagadas += 1
+                    lm = estado["lote_modo"]
+                    lc = estado["lote_classe"]
+                    if lm and lc:
+                        estado["contagens"][lm][lc] = contar_imagens(
+                            raiz_dataset / lm / lc
+                        )
+                    estado["lote"] = []
+                    estado["rajada"] = 0
+                    estado["msg"] = f"Desfeito: {apagadas} imagens removidas."
+
+                elif acao == "inverter_ir":
+                    estado["inverter_ir_req"] = True
+                    estado["msg"] = "Invertendo lógica do sensor IR..."
+
+            self._enviar_json({"ok": True})
+
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Coleta de dataset via navegador com Picamera2, IR, LEDs (GPIO 26 e 20) e validação de cor."
+    )
+    parser.add_argument(
+        "--modo",
+        choices=("valores", "naipes"),
+        default="valores",
+        help="Modo inicial de coleta (padrão: valores).",
+    )
+    parser.add_argument(
+        "--ir-high",
+        action="store_true",
+        help="Define o sensor IR como ativo em nível ALTO (padrão: BAIXO).",
+    )
+    parser.add_argument(
+        "--sem-vcc-ir",
+        action="store_true",
+        help="Não usa GPIO 19 (use se o VCC do IR estiver ligado no pino 3,3V fixo).",
+    )
+    parser.add_argument(
+        "--limiar",
+        type=float,
+        default=LIMIAR_PRESENCA,
+        help=f"Limiar de brilho mínimo na ROI (padrão: {LIMIAR_PRESENCA}).",
+    )
+    parser.add_argument(
+        "--limiar-vermelho",
+        type=float,
+        default=LIMIAR_VERMELHO,
+        help=f"Limiar de R - 0.5*(B+G) para detectar tinta vermelha (padrão: {LIMIAR_VERMELHO}).",
+    )
+    parser.add_argument(
+        "--max-por-classe",
+        type=int,
+        default=MAX_POR_CLASSE,
+        help=f"Limite máximo de imagens por classe (padrão: {MAX_POR_CLASSE}).",
+    )
+    parser.add_argument(
+        "--dataset",
+        default=str(Path(__file__).resolve().parent.parent / "dataset"),
+        help="Pasta onde salvar o dataset (padrão: ~/PokerTable/dataset).",
+    )
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--porta", type=int, default=8080)
+    args = parser.parse_args()
+
+    raiz_dataset = Path(args.dataset).resolve()
+    print("=== COLETA WEB COM COR (IR + LEDs 26/20) ===", flush=True)
+    print(
+        f"[INFO] Pasta do dataset: {raiz_dataset} | Limite por classe: {args.max_por_classe}",
+        flush=True,
+    )
+
+    lock = threading.Lock()
+    estado = {
+        "modo": args.modo,
+        "classe_atual": "",
+        "rajada": 0,
+        "lote": [],
+        "lote_modo": "",
+        "lote_classe": "",
+        "max_por_classe": max(1, args.max_por_classe),
+        "contagens": {
+            "valores": {
+                c: contar_imagens(raiz_dataset / "valores" / c) for c in CLASSES_VALORES
+            },
+            "naipes": {
+                c: contar_imagens(raiz_dataset / "naipes" / c) for c in CLASSES_NAIPES
+            },
+        },
+        "carta_presente": False,
+        "led_on": False,
+        "ir_high": args.ir_high,
+        "inverter_ir_req": False,
+        "brilho": 0.0,
+        "limiar": args.limiar,
+        "score_vermelho": 0.0,
+        "limiar_vermelho": args.limiar_vermelho,
+        "vermelho": False,
+        "cor_ok": True,
+        "msg": "Escolha a classe no navegador e aproxime a carta.",
+    }
+
+    buffer_stream = BufferStream()
+    servidor_http = None
+    led = None
+    vcc_ir = None
+    sensor_ir = None
+    cap = None
+
+    try:
+        servidor_http = ServidorHTTP(
+            (args.host, args.porta),
+            criar_handler(buffer_stream, estado, lock, raiz_dataset),
+        )
+        threading.Thread(target=servidor_http.serve_forever, daemon=True).start()
+        print(
+            f"[OK] Interface web em http://{args.host}:{args.porta}/ "
+            f"(ou http://localhost:{args.porta}/ via túnel SSH)",
+            flush=True,
+        )
+
+        led = GrupoLEDs(PINOS_LED, initial_value=False)
+        if not args.sem_vcc_ir:
+            vcc_ir = DigitalOutputDevice(PINO_VCC_IR, initial_value=True)
+        sensor_ir = DigitalInputDevice(
+            PINO_DO_IR, pull_up=None, active_state=args.ir_high
+        )
+        time.sleep(0.15)
+        print(
+            f"[OK] GPIO pronto | LEDs={PINOS_LED} | VCC_IR={PINO_VCC_IR} | DO_IR={PINO_DO_IR}",
+            flush=True,
+        )
+
+        cap = Picamera2()
+        cap.configure(
+            cap.create_video_configuration(main={"size": (640, 480), "format": "RGB888"})
+        )
+        cap.start()
+        time.sleep(0.8)
+        print("[OK] Câmera CSI pronta. Ctrl+C para encerrar.\n", flush=True)
+
+        estado_ir_anterior = None
+        momento_entrada = 0.0
+        ultima_gravacao = 0.0
+
+        while True:
+            with lock:
+                pediu_inverter = estado["inverter_ir_req"]
+                if pediu_inverter:
+                    estado["inverter_ir_req"] = False
+                    estado["ir_high"] = not estado["ir_high"]
+                    novo_active = estado["ir_high"]
+
+            if pediu_inverter:
+                sensor_ir.close()
+                sensor_ir = DigitalInputDevice(
+                    PINO_DO_IR, pull_up=None, active_state=novo_active
+                )
+                estado_ir_anterior = None
+                print(
+                    f"[CONFIG] Lógica IR invertida (active_high={novo_active})",
+                    flush=True,
+                )
+
+            carta_presente = sensor_ir.is_active
+            if carta_presente != estado_ir_anterior:
+                if carta_presente:
+                    led.on()
+                    momento_entrada = time.monotonic()
+                    print(">>> [IR] Carta detectada -> LEDs LIGADOS", flush=True)
+                else:
+                    led.off()
+                    print("--- [IR] Carta removida -> LEDs DESLIGADOS", flush=True)
+                estado_ir_anterior = carta_presente
+
+            estabilizado = (
+                carta_presente
+                and (time.monotonic() - momento_entrada) >= TEMPO_ESTABILIZACAO
+            )
+
+            bruto = cap.capture_array("main")
+            frame = orientar(bruto)
+
+            with lock:
+                modo = estado["modo"]
+                classe_atual = estado["classe_atual"]
+                rajada = estado["rajada"]
+                limiar = estado["limiar"]
+                limiar_v = estado["limiar_vermelho"]
+                max_por_classe = estado["max_por_classe"]
+                qtd_atual = (
+                    estado["contagens"][modo].get(classe_atual, 0)
+                    if classe_atual
+                    else 0
+                )
+
+            x, y, w, h = ROI_NUMERO if modo == "valores" else ROI_NAIPE
+            recorte = frame[y : y + h, x : x + w]
+
+            resultado, brilho, score_vermelho = extrair_simbolo(
+                recorte, limiar, limiar_v
+            )
+            ok = resultado is not None
+            img_simbolo, vermelho = resultado if ok else (None, False)
+
+            cor_ok = True
+            if ok and modo == "naipes" and classe_atual:
+                cor_ok = vermelho == (classe_atual in ("Copas", "Ouros"))
+
+            agora = time.monotonic()
+            if (
+                rajada > 0
+                and estabilizado
+                and ok
+                and cor_ok
+                and classe_atual
+                and qtd_atual < max_por_classe
+                and (agora - ultima_gravacao) >= INTERVALO_GRAVACAO
+            ):
+                destino = novo_caminho(raiz_dataset / modo / classe_atual)
+                cv2.imwrite(str(destino), img_simbolo)
+                ultima_gravacao = agora
+                with lock:
+                    estado["lote"].append(destino)
+                    novo_total = estado["contagens"][modo].get(classe_atual, 0) + 1
+                    estado["contagens"][modo][classe_atual] = novo_total
+                    estado["rajada"] = max(0, estado["rajada"] - 1)
+                    if novo_total >= estado["max_por_classe"]:
+                        estado["rajada"] = 0
+
+                    restam = estado["rajada"]
+                    if restam == 0:
+                        estado["msg"] = (
+                            f"Rajada concluída! {classe_atual}: "
+                            f"{novo_total}/{estado['max_por_classe']} imagens."
+                        )
+                        print(
+                            f"[OK] Rajada salva: {modo}/{classe_atual} "
+                            f"(total={novo_total}/{estado['max_por_classe']})",
+                            flush=True,
+                        )
+                    else:
+                        estado["msg"] = (
+                            f"Gravando {classe_atual} ({novo_total}/{estado['max_por_classe']})... "
+                            f"faltam {restam}"
+                        )
+
+            with lock:
+                estado["carta_presente"] = carta_presente
+                estado["led_on"] = led.is_active
+                estado["brilho"] = brilho
+                estado["score_vermelho"] = score_vermelho
+                estado["vermelho"] = vermelho
+                estado["cor_ok"] = cor_ok
+                rajada_atual = estado["rajada"]
+
+            # Imagem composta: câmera + painel lateral com prévia 32x32
+            tela = frame.copy()
+            cor_roi = (255, 0, 0) if modo == "valores" else (0, 0, 255)
+            cv2.rectangle(tela, (x, y), (x + w, y + h), cor_roi, 2)
+
+            painel = np.full((tela.shape[0], 200, 3), 24, dtype=np.uint8)
+            cv2.putText(
+                painel,
+                "SIMBOLO 32x32",
+                (18, 28),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                (220, 220, 220),
+                1,
+            )
+
+            previa = np.zeros((160, 160), dtype=np.uint8)
+            if ok and estabilizado:
+                previa = cv2.resize(
+                    img_simbolo, (160, 160), interpolation=cv2.INTER_NEAREST
+                )
+            painel[40:200, 20:180] = cv2.cvtColor(previa, cv2.COLOR_GRAY2BGR)
+            cv2.rectangle(painel, (20, 40), (180, 200), (90, 90, 90), 1)
+
+            def escrever(texto, y_pos, cor):
+                cv2.putText(
+                    painel, texto, (12, y_pos), cv2.FONT_HERSHEY_SIMPLEX, 0.48, cor, 1
+                )
+
+            escrever(f"Modo: {modo}", 230, (255, 255, 0))
+            escrever(f"Classe: {classe_atual or '-'}", 254, (255, 255, 0))
+            escrever(
+                f"IR: {'CARTA' if carta_presente else 'VAZIO'}",
+                286,
+                (0, 255, 0) if carta_presente else (0, 165, 255),
+            )
+            escrever(
+                f"LEDs: {'ON' if led.is_active else 'OFF'}",
+                310,
+                (0, 255, 0) if led.is_active else (160, 160, 160),
+            )
+            escrever(f"Brilho: {brilho:.0f}", 342, (220, 220, 220))
+            escrever(
+                f"Verm: {score_vermelho:.1f} (>{limiar_v:.0f})", 366, (220, 220, 220)
+            )
+
+            if not carta_presente:
+                escrever("Aproxime carta", 400, (0, 165, 255))
+            elif not estabilizado:
+                escrever("Estabilizando...", 400, (0, 255, 255))
+            elif ok:
+                cor_txt = "VERMELHO" if vermelho else "PRETO"
+                escrever(f"OK ({cor_txt})", 400, (0, 255, 0))
+            else:
+                escrever("Sem simbolo", 400, (0, 0, 255))
+
+            if not cor_ok:
+                escrever("COR ERRADA!", 428, (0, 0, 255))
+            if rajada_atual > 0:
+                escrever(f"GRAVANDO: {rajada_atual}", 460, (0, 255, 255))
+
+            composta = np.hstack([tela, painel])
+            ok_jpg, buf = cv2.imencode(
+                ".jpg", composta, [int(cv2.IMWRITE_JPEG_QUALITY), 80]
+            )
+            if ok_jpg:
+                buffer_stream.atualizar(buf.tobytes())
+
+            time.sleep(0.02)
+
+    except KeyboardInterrupt:
+        print("\nEncerrando coleta...", flush=True)
+    finally:
+        buffer_stream.encerrar()
+        if servidor_http is not None:
+            servidor_http.shutdown()
+            servidor_http.server_close()
+        if cap is not None:
+            cap.stop()
+            cap.close()
+        if led is not None:
+            led.close()
+        if vcc_ir is not None:
+            vcc_ir.off()
+            vcc_ir.close()
+        if sensor_ir is not None:
+            sensor_ir.close()
+        print("[OK] Tudo encerrado com segurança.", flush=True)
+
+
+if __name__ == "__main__":
+    main()
+
+=== ./servidor_pi/calibrar_roi.py ===
+#!/usr/bin/env python3
+"""Calibrador interativo de ROI_NUMERO e ROI_NAIPE via navegador.
+
+Uso (dentro de ~/PokerTable/servidor_pi):
+    .venv/bin/python calibrar_roi_web.py
+    .venv/bin/python calibrar_roi_web.py --ir-high
+    .venv/bin/python calibrar_roi_web.py --sem-vcc-ir --porta 8080
+"""
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import threading
+import time
+from urllib.parse import urlparse
+
+import cv2
+import numpy as np
+from gpiozero import DigitalInputDevice, DigitalOutputDevice
+from picamera2 import Picamera2
+
+# ==============================================================================
+# PINOS E VALORES INICIAIS
+# ==============================================================================
+PINO_LED = 26
+PINO_VCC_IR = 19
+PINO_DO_IR = 13
+
+ROI_NUMERO_INICIAL = [179, 250, 79, 101]
+ROI_NAIPE_INICIAL = [179, 352, 82, 86]
+
+LIMIAR_PRESENCA_INICIAL = 60.0
+LIMIAR_VERMELHO_INICIAL = 30.0
+AREA_MIN = 15.0
+LADO = 32
+
+
+# ==============================================================================
+# VISÃO COMPUTACIONAL (IDÊNTICA AO coleta_web.py E scanner_integrado.py)
+# ==============================================================================
+def orientar(bruto):
+    girado = cv2.rotate(bruto, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    return cv2.flip(girado, 1)
+
+
+def limitar_roi(roi: list[int], max_w: int, max_h: int) -> list[int]:
+    x, y, w, h = [int(v) for v in roi]
+    w = max(12, min(max_w, w))
+    h = max(12, min(max_h, h))
+    x = max(0, min(max_w - w, x))
+    y = max(0, min(max_h - h, y))
+    return [x, y, w, h]
+
+
+def extrair_simbolo(recorte, limiar_presenca: float, limiar_vermelho: float):
+    if recorte is None or recorte.size == 0:
+        return None, 0.0, 0.0
+
+    cinza = cv2.cvtColor(recorte, cv2.COLOR_BGR2GRAY)
+    brilho = float(cv2.mean(cinza)[0])
+    if brilho < limiar_presenca:
+        return None, brilho, 0.0
+
+    cinza_blur = cv2.GaussianBlur(cinza, (3, 3), 0)
+    _, binaria = cv2.threshold(
+        cinza_blur, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU
+    )
+
+    contornos = cv2.findContours(binaria, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[
+        -2
+    ]
+
+    area_max = 0.5 * recorte.shape[0] * recorte.shape[1]
+    caixa = None
+    for c in contornos:
+        area = cv2.contourArea(c)
+        if area < AREA_MIN or area > area_max:
+            continue
+        x, y, w, h = cv2.boundingRect(c)
+        if caixa is None:
+            caixa = (x, y, x + w, y + h)
+        else:
+            caixa = (
+                min(caixa[0], x),
+                min(caixa[1], y),
+                max(caixa[2], x + w),
+                max(caixa[3], y + h),
+            )
+    if caixa is None:
+        return None, brilho, 0.0
+
+    x0, y0, x1, y1 = caixa
+    tinta = binaria[y0:y1, x0:x1]
+    h, w = tinta.shape
+    lado = max(w, h)
+    margem = max(2, lado // 8)
+    quadrado = np.zeros((lado + 2 * margem, lado + 2 * margem), dtype=np.uint8)
+    ox = margem + (lado - w) // 2
+    oy = margem + (lado - h) // 2
+    quadrado[oy : oy + h, ox : ox + w] = tinta
+    img = cv2.resize(quadrado, (LADO, LADO), interpolation=cv2.INTER_AREA)
+
+    b, g, r, _ = cv2.mean(recorte[y0:y1, x0:x1], mask=binaria[y0:y1, x0:x1])
+    score_vermelho = float(r - 0.5 * (b + g))
+    vermelho = score_vermelho > limiar_vermelho
+    return (img, vermelho), brilho, score_vermelho
+
+
+def montar_previas(res_v, bv, sv, res_n, bn, sn) -> bytes:
+    painel = np.full((240, 380, 3), 24, dtype=np.uint8)
+
+    blocos = [
+        ("NUMERO (Azul)", res_v, bv, sv, 20, (255, 130, 60)),
+        ("NAIPE (Vermelho)", res_n, bn, sn, 200, (80, 80, 255)),
+    ]
+
+    for titulo, res, brilho, score_v, ox, cor_borda in blocos:
+        cv2.putText(
+            painel, titulo, (ox, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.5, cor_borda, 1
+        )
+        previa = np.zeros((150, 150), dtype=np.uint8)
+        if res is not None:
+            previa = cv2.resize(res[0], (150, 150), interpolation=cv2.INTER_NEAREST)
+        painel[32:182, ox : ox + 150] = cv2.cvtColor(previa, cv2.COLOR_GRAY2BGR)
+        cv2.rectangle(painel, (ox, 32), (ox + 150, 182), cor_borda, 2)
+
+        if res is not None:
+            cor_txt = "VERMELHO" if res[1] else "PRETO"
+            st_cor = (0, 230, 118)
+            st_txt = f"OK | {cor_txt}"
+        else:
+            st_cor = (80, 80, 255)
+            st_txt = "SEM SIMBOLO"
+
+        cv2.putText(
+            painel, st_txt, (ox, 204), cv2.FONT_HERSHEY_SIMPLEX, 0.48, st_cor, 1
+        )
+        cv2.putText(
+            painel,
+            f"Brilho:{brilho:.0f} Verm:{score_v:.0f}",
+            (ox, 226),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.44,
+            (210, 210, 210),
+            1,
+        )
+
+    ok, buf = cv2.imencode(".jpg", painel, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+    return buf.tobytes() if ok else b""
+
+
+# ==============================================================================
+# INTERFACE WEB
+# ==============================================================================
+PAGINA_HTML = """<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>PokerTable - Calibrador de ROI</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 16px;
+      background: #121212; color: #f0f0f0;
+      font-family: system-ui, sans-serif;
+    }
+    .layout {
+      display: flex; flex-wrap: wrap; gap: 18px;
+      max-width: 1120px; margin: 0 auto; align-items: flex-start;
+    }
+    .cam-wrap {
+      position: relative; display: inline-block;
+      border: 2px solid #333; border-radius: 8px;
+      overflow: hidden; background: #000; user-select: none;
+    }
+    .cam-wrap img {
+      display: block; max-width: 480px; width: 100%; height: auto;
+      pointer-events: none;
+    }
+    .cam-wrap canvas {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      cursor: crosshair;
+    }
+    .painel {
+      flex: 1 1 390px; max-width: 460px;
+      background: #1d1d1d; padding: 14px;
+      border-radius: 8px; border: 1px solid #2e2e2e;
+    }
+    h2 { margin: 0 0 10px 0; font-size: 18px; }
+    h3 { margin: 12px 0 6px 0; font-size: 14px; color: #b0bec5; }
+    .row { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+    button {
+      border: none; border-radius: 6px; padding: 8px 11px;
+      font-weight: 600; cursor: pointer; color: #fff; background: #37474f;
+      font-size: 13px;
+    }
+    button:hover { filter: brightness(1.12); }
+    button.ativo-num { background: #1565c0; outline: 2px solid #90caf9; }
+    button.ativo-naipe { background: #c62828; outline: 2px solid #ef9a9a; }
+    button.ativo { background: #2e7d32; outline: 2px solid #a5d6a7; }
+    .ctrl-grid {
+      display: grid; grid-template-columns: 28px 1fr 64px;
+      gap: 6px 8px; align-items: center; margin-bottom: 8px;
+    }
+    .ctrl-grid label { font-size: 13px; font-weight: 600; }
+    input[type="range"] { width: 100%; }
+    input[type="number"] {
+      width: 100%; background: #121212; color: #fff;
+      border: 1px solid #444; border-radius: 4px; padding: 4px 6px;
+      font-size: 13px;
+    }
+    .preview-box img {
+      width: 100%; border-radius: 6px; border: 1px solid #333; display: block;
+    }
+    pre {
+      background: #111; border: 1px solid #333; border-radius: 6px;
+      padding: 10px; font-size: 13px; margin: 6px 0; overflow-x: auto;
+      color: #80cbc4;
+    }
+    .status {
+      font-size: 12px; color: #b0bec5; margin-bottom: 8px;
+      background: #141414; padding: 8px; border-radius: 6px;
+    }
+    .dica { font-size: 12px; color: #90a4ae; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <div>
+      <div class="cam-wrap" id="cam-wrap">
+        <img id="cam-img" src="/stream.mjpg" alt="Câmera" draggable="false">
+        <canvas id="overlay"></canvas>
+      </div>
+      <div class="dica">
+        Clique e arraste diretamente na imagem para desenhar a ROI selecionada.
+      </div>
+    </div>
+
+    <div class="painel">
+      <h2>Calibrador de ROI ao Vivo</h2>
+
+      <div class="row">
+        <button id="btn-sel-num" class="ativo-num" onclick="selecionarAlvo('roi_num')">
+          Editar ROI_NUMERO (Azul)
+        </button>
+        <button id="btn-sel-naipe" onclick="selecionarAlvo('roi_naipe')">
+          Editar ROI_NAIPE (Vermelho)
+        </button>
+      </div>
+
+      <div class="row">
+        <button id="btn-led-auto" onclick="setLed('auto')">LED: Automático (IR)</button>
+        <button id="btn-led-on" onclick="setLed('on')">LED: Sempre Ligado</button>
+        <button onclick="inverterIR()">Inverter IR</button>
+      </div>
+
+      <div id="status-hw" class="status">Conectando...</div>
+
+      <div class="preview-box">
+        <img id="preview-img" src="/preview.jpg" alt="Prévias 32x32">
+      </div>
+
+      <h3 id="titulo-sliders">Ajuste fino — ROI_NUMERO</h3>
+      <div class="ctrl-grid">
+        <label>X</label>
+        <input id="sl-x" type="range" min="0" max="468" oninput="syncFromSlider('x')">
+        <input id="nb-x" type="number" min="0" max="468" oninput="syncFromNumber('x')">
+
+        <label>Y</label>
+        <input id="sl-y" type="range" min="0" max="628" oninput="syncFromSlider('y')">
+        <input id="nb-y" type="number" min="0" max="628" oninput="syncFromNumber('y')">
+
+        <label>W</label>
+        <input id="sl-w" type="range" min="12" max="480" oninput="syncFromSlider('w')">
+        <input id="nb-w" type="number" min="12" max="480" oninput="syncFromNumber('w')">
+
+        <label>H</label>
+        <input id="sl-h" type="range" min="12" max="640" oninput="syncFromSlider('h')">
+        <input id="nb-h" type="number" min="12" max="640" oninput="syncFromNumber('h')">
+      </div>
+
+      <h3>Limiares</h3>
+      <div class="ctrl-grid">
+        <label title="Limiar de brilho">Br.</label>
+        <input id="sl-limiar" type="range" min="10" max="200" oninput="syncLimiar(true)">
+        <input id="nb-limiar" type="number" min="10" max="200" oninput="syncLimiar(false)">
+
+        <label title="Limiar de vermelho">Vm.</label>
+        <input id="sl-verm" type="range" min="5" max="100" oninput="syncVerm(true)">
+        <input id="nb-verm" type="number" min="5" max="100" oninput="syncVerm(false)">
+      </div>
+
+      <h3>Valores para colar nos scripts</h3>
+      <pre id="codigo-saida"></pre>
+      <div class="row">
+        <button class="ativo" onclick="copiarCodigo()">Copiar coordenadas</button>
+        <button onclick="resetarPadrao()">Resetar padrão</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let alvo = "roi_num";
+    let cfg = {
+      frame_w: 480,
+      frame_h: 640,
+      roi_num: [179, 250, 79, 101],
+      roi_naipe: [179, 352, 82, 86],
+      limiar: 60,
+      limiar_vermelho: 30,
+      modo_led: "auto",
+    };
+
+    const canvas = document.getElementById("overlay");
+    const ctx = canvas.getContext("2d");
+    let arrastando = false;
+    let p0 = null;
+    let p1 = null;
+    let timerEnvio = null;
+
+    function atualizarTextoCodigo() {
+      const [nx, ny, nw, nh] = cfg.roi_num;
+      const [sx, sy, sw, sh] = cfg.roi_naipe;
+      document.getElementById("codigo-saida").textContent =
+        `ROI_NUMERO = (${nx}, ${ny}, ${nw}, ${nh})\n` +
+        `ROI_NAIPE = (${sx}, ${sy}, ${sw}, ${sh})\n` +
+        `LIMIAR_PRESENCA = ${Number(cfg.limiar).toFixed(1)}\n` +
+        `LIMIAR_VERMELHO = ${Number(cfg.limiar_vermelho).toFixed(1)}`;
+    }
+
+    function preencherControles() {
+      const [x, y, w, h] = cfg[alvo];
+      document.getElementById("sl-x").max = cfg.frame_w - 12;
+      document.getElementById("nb-x").max = cfg.frame_w - 12;
+      document.getElementById("sl-y").max = cfg.frame_h - 12;
+      document.getElementById("nb-y").max = cfg.frame_h - 12;
+      document.getElementById("sl-w").max = cfg.frame_w;
+      document.getElementById("nb-w").max = cfg.frame_w;
+      document.getElementById("sl-h").max = cfg.frame_h;
+      document.getElementById("nb-h").max = cfg.frame_h;
+
+      document.getElementById("sl-x").value = x;
+      document.getElementById("nb-x").value = x;
+      document.getElementById("sl-y").value = y;
+      document.getElementById("nb-y").value = y;
+      document.getElementById("sl-w").value = w;
+      document.getElementById("nb-w").value = w;
+      document.getElementById("sl-h").value = h;
+      document.getElementById("nb-h").value = h;
+
+      document.getElementById("sl-limiar").value = cfg.limiar;
+      document.getElementById("nb-limiar").value = cfg.limiar;
+      document.getElementById("sl-verm").value = cfg.limiar_vermelho;
+      document.getElementById("nb-verm").value = cfg.limiar_vermelho;
+
+      document.getElementById("titulo-sliders").textContent =
+        alvo === "roi_num" ? "Ajuste fino — ROI_NUMERO (Azul)" : "Ajuste fino — ROI_NAIPE (Vermelho)";
+      document.getElementById("btn-sel-num").className = alvo === "roi_num" ? "ativo-num" : "";
+      document.getElementById("btn-sel-naipe").className = alvo === "roi_naipe" ? "ativo-naipe" : "";
+      document.getElementById("btn-led-auto").className = cfg.modo_led === "auto" ? "ativo" : "";
+      document.getElementById("btn-led-on").className = cfg.modo_led === "on" ? "ativo" : "";
+      atualizarTextoCodigo();
+    }
+
+    function enviarConfig(extra = {}) {
+      clearTimeout(timerEnvio);
+      timerEnvio = setTimeout(async () => {
+        const body = {
+          roi_num: cfg.roi_num,
+          roi_naipe: cfg.roi_naipe,
+          limiar: cfg.limiar,
+          limiar_vermelho: cfg.limiar_vermelho,
+          modo_led: cfg.modo_led,
+          ...extra,
+        };
+        const res = await fetch("/api/config", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(body),
+        });
+        const novo = await res.json();
+        cfg.roi_num = novo.roi_num;
+        cfg.roi_naipe = novo.roi_naipe;
+        atualizarTextoCodigo();
+      }, 25);
+    }
+
+    function selecionarAlvo(qual) {
+      alvo = qual;
+      preencherControles();
+    }
+
+    function lerCamposRoi(deSlider) {
+      const p = deSlider ? "sl" : "nb";
+      const x = parseInt(document.getElementById(`${p}-x`).value || "0", 10);
+      const y = parseInt(document.getElementById(`${p}-y`).value || "0", 10);
+      const w = parseInt(document.getElementById(`${p}-w`).value || "12", 10);
+      const h = parseInt(document.getElementById(`${p}-h`).value || "12", 10);
+      cfg[alvo] = [x, y, w, h];
+      preencherControles();
+      enviarConfig();
+    }
+
+    function syncFromSlider() { lerCamposRoi(true); }
+    function syncFromNumber() { lerCamposRoi(false); }
+
+    function syncLimiar(deSlider) {
+      const v = parseFloat(document.getElementById(deSlider ? "sl-limiar" : "nb-limiar").value || "60");
+      cfg.limiar = v;
+      document.getElementById("sl-limiar").value = v;
+      document.getElementById("nb-limiar").value = v;
+      atualizarTextoCodigo();
+      enviarConfig();
+    }
+
+    function syncVerm(deSlider) {
+      const v = parseFloat(document.getElementById(deSlider ? "sl-verm" : "nb-verm").value || "30");
+      cfg.limiar_vermelho = v;
+      document.getElementById("sl-verm").value = v;
+      document.getElementById("nb-verm").value = v;
+      atualizarTextoCodigo();
+      enviarConfig();
+    }
+
+    function setLed(modo) {
+      cfg.modo_led = modo;
+      preencherControles();
+      enviarConfig();
+    }
+
+    function inverterIR() {
+      enviarConfig({inverter_ir: true});
+    }
+
+    function resetarPadrao() {
+      cfg.roi_num = [179, 250, 79, 101];
+      cfg.roi_naipe = [179, 352, 82, 86];
+      cfg.limiar = 60;
+      cfg.limiar_vermelho = 30;
+      preencherControles();
+      enviarConfig();
+    }
+
+    function copiarCodigo() {
+      const txt = document.getElementById("codigo-saida").textContent;
+      navigator.clipboard?.writeText(txt);
+    }
+
+    // Desenho direto com mouse sobre a imagem
+    function pontoNoFrame(evt) {
+      const rect = canvas.getBoundingClientRect();
+      const rx = Math.max(0, Math.min(rect.width, evt.clientX - rect.left));
+      const ry = Math.max(0, Math.min(rect.height, evt.clientY - rect.top));
+      return {
+        cx: rx,
+        cy: ry,
+        fx: Math.round((rx / rect.width) * cfg.frame_w),
+        fy: Math.round((ry / rect.height) * cfg.frame_h),
+      };
+    }
+
+    function desenharSelecao() {
+      canvas.width = canvas.clientWidth;
+      canvas.height = canvas.clientHeight;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (!arrastando || !p0 || !p1) return;
+      ctx.strokeStyle = alvo === "roi_num" ? "#42a5f5" : "#ef5350";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(
+        Math.min(p0.cx, p1.cx),
+        Math.min(p0.cy, p1.cy),
+        Math.abs(p1.cx - p0.cx),
+        Math.abs(p1.cy - p0.cy)
+      );
+    }
+
+    canvas.addEventListener("mousedown", (e) => {
+      arrastando = true;
+      p0 = pontoNoFrame(e);
+      p1 = p0;
+      desenharSelecao();
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (!arrastando) return;
+      p1 = pontoNoFrame(e);
+      desenharSelecao();
+    });
+
+    window.addEventListener("mouseup", () => {
+      if (!arrastando || !p0 || !p1) return;
+      arrastando = false;
+      const x = Math.min(p0.fx, p1.fx);
+      const y = Math.min(p0.fy, p1.fy);
+      const w = Math.abs(p1.fx - p0.fx);
+      const h = Math.abs(p1.fy - p0.fy);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (w >= 12 && h >= 12) {
+        cfg[alvo] = [x, y, w, h];
+        preencherControles();
+        enviarConfig();
+      }
+    });
+
+    async function carregarInicial() {
+      const res = await fetch("/api/status");
+      const s = await res.json();
+      cfg = {...cfg, ...s};
+      preencherControles();
+    }
+
+    async function atualizarStatus() {
+      try {
+        const res = await fetch("/api/status");
+        const s = await res.json();
+        document.getElementById("status-hw").innerHTML =
+          `<b>IR:</b> ${s.carta_presente ? "CARTA DETECTADA" : "VAZIO"} (active_high=${s.ir_high}) | ` +
+          `<b>LED:</b> ${s.led_on ? "LIGADO" : "DESLIGADO"} | ` +
+          `<b>Frame:</b> ${s.frame_w}x${s.frame_h}`;
+      } catch (e) {}
+    }
+
+    function atualizarPrevia() {
+      document.getElementById("preview-img").src = `/preview.jpg?t=${Date.now()}`;
+    }
+
+    carregarInicial();
+    setInterval(atualizarStatus, 400);
+    setInterval(atualizarPrevia, 220);
+  </script>
+</body>
+</html>
+""".encode("utf-8")
+
+
+class BufferStream:
+    def __init__(self):
+        self.frame_jpeg: bytes | None = None
+        self.preview_jpeg: bytes = b""
+        self.rodando = True
+        self.cond = threading.Condition()
+
+    def atualizar(self, frame_jpeg: bytes, preview_jpeg: bytes) -> None:
+        with self.cond:
+            self.frame_jpeg = frame_jpeg
+            self.preview_jpeg = preview_jpeg
+            self.cond.notify_all()
+
+    def encerrar(self) -> None:
+        with self.cond:
+            self.rodando = False
+            self.cond.notify_all()
+
+
+class ServidorHTTP(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def criar_handler(buffer_stream: BufferStream, estado: dict, lock: threading.Lock):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def _json(self, dados: dict):
+            corpo = json.dumps(dados).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", str(len(corpo)))
+            self.end_headers()
+            self.wfile.write(corpo)
+
+        def do_GET(self):
+            path = urlparse(self.path).path
+            if path in ("/", "/index.html"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(PAGINA_HTML)))
+                self.end_headers()
+                self.wfile.write(PAGINA_HTML)
+                return
+
+            if path == "/api/status":
+                with lock:
+                    dados = {
+                        "frame_w": estado["frame_w"],
+                        "frame_h": estado["frame_h"],
+                        "roi_num": list(estado["roi_num"]),
+                        "roi_naipe": list(estado["roi_naipe"]),
+                        "limiar": estado["limiar"],
+                        "limiar_vermelho": estado["limiar_vermelho"],
+                        "modo_led": estado["modo_led"],
+                        "carta_presente": estado["carta_presente"],
+                        "led_on": estado["led_on"],
+                        "ir_high": estado["ir_high"],
+                    }
+                self._json(dados)
+                return
+
+            if path == "/preview.jpg":
+                with buffer_stream.cond:
+                    img = buffer_stream.preview_jpeg
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Content-Length", str(len(img)))
+                self.end_headers()
+                self.wfile.write(img)
+                return
+
+            if path == "/stream.mjpg":
+                self.send_response(200)
+                self.send_header("Age", "0")
+                self.send_header("Cache-Control", "no-cache, private")
+                self.send_header("Pragma", "no-cache")
+                self.send_header(
+                    "Content-Type", "multipart/x-mixed-replace; boundary=FRAME"
+                )
+                self.end_headers()
+                try:
+                    ultimo = None
+                    while buffer_stream.rodando:
+                        with buffer_stream.cond:
+                            buffer_stream.cond.wait_for(
+                                lambda: (
+                                    not buffer_stream.rodando
+                                    or (
+                                        buffer_stream.frame_jpeg is not None
+                                        and buffer_stream.frame_jpeg is not ultimo
+                                    )
+                                ),
+                                timeout=1.0,
+                            )
+                            if not buffer_stream.rodando:
+                                break
+                            frame = buffer_stream.frame_jpeg
+                        if frame is None or frame is ultimo:
+                            continue
+                        ultimo = frame
+                        self.wfile.write(b"--FRAME\r\n")
+                        self.send_header("Content-Type", "image/jpeg")
+                        self.send_header("Content-Length", str(len(frame)))
+                        self.end_headers()
+                        self.wfile.write(frame)
+                        self.wfile.write(b"\r\n")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
+
+            self.send_error(404)
+
+        def do_POST(self):
+            if urlparse(self.path).path != "/api/config":
+                self.send_error(404)
+                return
+
+            tam = int(self.headers.get("Content-Length", "0"))
+            bruto = self.rfile.read(tam) if tam > 0 else b"{}"
+            try:
+                dados = json.loads(bruto.decode("utf-8"))
+            except Exception:
+                self.send_error(400)
+                return
+
+            with lock:
+                mw, mh = estado["frame_w"], estado["frame_h"]
+                if "roi_num" in dados and len(dados["roi_num"]) == 4:
+                    estado["roi_num"] = limitar_roi(dados["roi_num"], mw, mh)
+                if "roi_naipe" in dados and len(dados["roi_naipe"]) == 4:
+                    estado["roi_naipe"] = limitar_roi(dados["roi_naipe"], mw, mh)
+                if "limiar" in dados:
+                    estado["limiar"] = max(5.0, min(250.0, float(dados["limiar"])))
+                if "limiar_vermelho" in dados:
+                    estado["limiar_vermelho"] = max(
+                        1.0, min(150.0, float(dados["limiar_vermelho"]))
+                    )
+                if dados.get("modo_led") in ("auto", "on"):
+                    estado["modo_led"] = dados["modo_led"]
+                if dados.get("inverter_ir"):
+                    estado["inverter_ir_req"] = True
+
+                resp = {
+                    "roi_num": list(estado["roi_num"]),
+                    "roi_naipe": list(estado["roi_naipe"]),
+                }
+            self._json(resp)
+
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Calibrador web de ROIs da câmera.")
+    parser.add_argument("--ir-high", action="store_true")
+    parser.add_argument("--sem-vcc-ir", action="store_true")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--porta", type=int, default=8080)
+    args = parser.parse_args()
+
+    lock = threading.Lock()
+    estado = {
+        "frame_w": 480,
+        "frame_h": 640,
+        "roi_num": list(ROI_NUMERO_INICIAL),
+        "roi_naipe": list(ROI_NAIPE_INICIAL),
+        "limiar": LIMIAR_PRESENCA_INICIAL,
+        "limiar_vermelho": LIMIAR_VERMELHO_INICIAL,
+        "modo_led": "auto",
+        "carta_presente": False,
+        "led_on": False,
+        "ir_high": args.ir_high,
+        "inverter_ir_req": False,
+    }
+
+    buffer_stream = BufferStream()
+    servidor_http = None
+    led = None
+    vcc_ir = None
+    sensor_ir = None
+    cap = None
+
+    try:
+        servidor_http = ServidorHTTP(
+            (args.host, args.porta), criar_handler(buffer_stream, estado, lock)
+        )
+        threading.Thread(target=servidor_http.serve_forever, daemon=True).start()
+        print(
+            f"[OK] Calibrador em http://{args.host}:{args.porta}/ "
+            f"(ou http://localhost:{args.porta}/ via túnel SSH)",
+            flush=True,
+        )
+
+        led = DigitalOutputDevice(PINO_LED, initial_value=False)
+        if not args.sem_vcc_ir:
+            vcc_ir = DigitalOutputDevice(PINO_VCC_IR, initial_value=True)
+        sensor_ir = DigitalInputDevice(
+            PINO_DO_IR, pull_up=None, active_state=args.ir_high
+        )
+        time.sleep(0.15)
+
+        cap = Picamera2()
+        cap.configure(
+            cap.create_video_configuration(main={"size": (640, 480), "format": "RGB888"})
+        )
+        cap.start()
+        time.sleep(0.8)
+        print("[OK] Câmera pronta. Ajuste as ROIs pelo navegador (Ctrl+C sai).", flush=True)
+
+        while True:
+            with lock:
+                pediu_inv = estado["inverter_ir_req"]
+                if pediu_inv:
+                    estado["inverter_ir_req"] = False
+                    estado["ir_high"] = not estado["ir_high"]
+                    novo_active = estado["ir_high"]
+                modo_led = estado["modo_led"]
+
+            if pediu_inv:
+                sensor_ir.close()
+                sensor_ir = DigitalInputDevice(
+                    PINO_DO_IR, pull_up=None, active_state=novo_active
+                )
+
+            carta_presente = sensor_ir.is_active
+            if modo_led == "on" or carta_presente:
+                led.on()
+            else:
+                led.off()
+
+            bruto = cap.capture_array("main")
+            frame = orientar(bruto)
+            fh, fw = frame.shape[:2]
+
+            with lock:
+                estado["frame_w"] = fw
+                estado["frame_h"] = fh
+                estado["carta_presente"] = carta_presente
+                estado["led_on"] = led.is_active
+                rx, ry, rw, rh = limitar_roi(estado["roi_num"], fw, fh)
+                nx, ny, nw, nh = limitar_roi(estado["roi_naipe"], fw, fh)
+                limiar = estado["limiar"]
+                limiar_v = estado["limiar_vermelho"]
+
+            rec_num = frame[ry : ry + rh, rx : rx + rw]
+            rec_nai = frame[ny : ny + nh, nx : nx + nw]
+
+            res_v, bv, sv = extrair_simbolo(rec_num, limiar, limiar_v)
+            res_n, bn, sn = extrair_simbolo(rec_nai, limiar, limiar_v)
+
+            tela = frame.copy()
+            cv2.rectangle(tela, (rx, ry), (rx + rw, ry + rh), (255, 130, 0), 2)
+            cv2.putText(
+                tela, "NUM", (rx, max(16, ry - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 130, 0), 2
+            )
+            cv2.rectangle(tela, (nx, ny), (nx + nw, ny + nh), (0, 0, 255), 2)
+            cv2.putText(
+                tela, "NAIPE", (nx, max(16, ny - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 255), 2
+            )
+
+            ok_jpg, buf_frame = cv2.imencode(
+                ".jpg", tela, [int(cv2.IMWRITE_JPEG_QUALITY), 80]
+            )
+            buf_prev = montar_previas(res_v, bv, sv, res_n, bn, sn)
+            if ok_jpg:
+                buffer_stream.atualizar(buf_frame.tobytes(), buf_prev)
+
+            time.sleep(0.03)
+
+    except KeyboardInterrupt:
+        print("\nEncerrando calibrador...", flush=True)
+    finally:
+        buffer_stream.encerrar()
+        if servidor_http is not None:
+            servidor_http.shutdown()
+            servidor_http.server_close()
+        if cap is not None:
+            cap.stop()
+            cap.close()
+        if led is not None:
+            led.off()
+            led.close()
+        if vcc_ir is not None:
+            vcc_ir.off()
+            vcc_ir.close()
+        if sensor_ir is not None:
+            sensor_ir.close()
+        print("[OK] Tudo encerrado.", flush=True)
+
+
+if __name__ == "__main__":
+    main()
+
 === ./servidor_pi/old_scanner.py ===
 import sys
 import threading
@@ -5067,14 +7791,29 @@ def traduzir_carta(valor: str, naipe: str) -> str:
     n = MAPA_NAIPES.get(naipe, "")
     return f"{v}{n}"
 
-
 def obter_ip_local() -> str:
+    # 1. Tenta pela rota padrão (melhor opção quando há roteador com gateway)
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("8.8.8.8", 80))
-            return s.getsockname()[0]
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
     except Exception:
-        return "127.0.0.1"
+        pass
+
+    # 2. Fallback para hotspot ou rede local sem rota para a internet
+    try:
+        saida = subprocess.check_output(
+            ["hostname", "-I"], text=True, timeout=1.0
+        ).strip()
+        for ip in saida.split():
+            if "." in ip and ":" not in ip and not ip.startswith("127."):
+                return ip
+    except Exception:
+        pass
+
+    return "127.0.0.1"
 
 
 class ServidorMesa:
