@@ -36,7 +36,7 @@ class ScrollableTouchFrame(tk.Frame):
 
     def __init__(self, master, bg=COR_BG, **kwargs):
         super().__init__(master, bg=bg, **kwargs)
-        self.canvas = tk.Canvas(self, bg=bg, bd=0, highlightthickness=0)
+        self.canvas = tk.Canvas(self, bg=bg, bd=0, highlightthickness=0, width=1, height=1)
         self.scrollbar = tk.Scrollbar(
             self, orient="vertical", command=self.canvas.yview, width=10
         )
@@ -128,6 +128,7 @@ class InterfacePokerLCD:
 
         self._renderizar_estado()
         self._processar_fila_ui()
+        self._atualizar_ip_periodico()
 
         modo_mouse = "--mouse" in sys.argv
         self.root.title("PokerTable Central")
@@ -580,6 +581,12 @@ class InterfacePokerLCD:
         f = tk.Frame(self.root, bg=COR_BG)
         self.frame_showdown = f
 
+        f.grid_columnconfigure(0, weight=1)
+        f.grid_rowconfigure(0, weight=0)  # Título
+        f.grid_rowconfigure(1, weight=0)  # Cartas da mesa
+        f.grid_rowconfigure(2, weight=1)  # Resultado e saldos (expande/encolhe)
+        f.grid_rowconfigure(3, weight=0)  # Rodapé (Encerrar / Nova Rodada - fixo)
+
         self.lbl_show_titulo = tk.Label(
             f,
             text="RESULTADO DA RODADA",
@@ -587,16 +594,16 @@ class InterfacePokerLCD:
             bg=COR_BG,
             font=("DejaVu Sans", 12, "bold"),
         )
-        self.lbl_show_titulo.pack(pady=(5, 2))
+        self.lbl_show_titulo.grid(row=0, column=0, sticky="ew", pady=(5, 2))
 
         self.row_cartas_show = tk.Frame(f, bg=COR_BG)
-        self.row_cartas_show.pack(pady=2)
+        self.row_cartas_show.grid(row=1, column=0, pady=2)
 
         self.scroll_showdown = ScrollableTouchFrame(f, bg=COR_BG)
-        self.scroll_showdown.pack(fill="both", expand=True, padx=6, pady=3)
+        self.scroll_showdown.grid(row=2, column=0, sticky="nsew", padx=6, pady=3)
 
         rodape = tk.Frame(f, bg=COR_BG, height=48)
-        rodape.pack(fill="x", padx=8, pady=(2, 6))
+        rodape.grid(row=3, column=0, sticky="ew", padx=8, pady=(2, 6))
         rodape.pack_propagate(False)
 
         tk.Button(
@@ -628,9 +635,15 @@ class InterfacePokerLCD:
     # =========================================================================
     # TELA 7: PLACAR FINAL DA SESSÃO
     # =========================================================================
+
     def _criar_tela_placar(self):
         f = tk.Frame(self.root, bg=COR_BG)
         self.frame_placar = f
+
+        f.grid_columnconfigure(0, weight=1)
+        f.grid_rowconfigure(0, weight=0)  # Título
+        f.grid_rowconfigure(1, weight=1)  # Ranking (expande/encolhe)
+        f.grid_rowconfigure(2, weight=0)  # Botão Voltar (fixo)
 
         tk.Label(
             f,
@@ -638,10 +651,10 @@ class InterfacePokerLCD:
             fg="#FFD54F",
             bg=COR_BG,
             font=("DejaVu Sans", 13, "bold"),
-        ).pack(pady=(6, 4))
+        ).grid(row=0, column=0, sticky="ew", pady=(6, 4))
 
         self.scroll_placar = ScrollableTouchFrame(f, bg=COR_BG)
-        self.scroll_placar.pack(fill="both", expand=True, padx=6, pady=2)
+        self.scroll_placar.grid(row=1, column=0, sticky="nsew", padx=6, pady=2)
 
         tk.Button(
             f,
@@ -654,7 +667,7 @@ class InterfacePokerLCD:
             bd=0,
             highlightthickness=0,
             height=2,
-        ).pack(fill="x", padx=12, pady=8)
+        ).grid(row=2, column=0, sticky="ew", padx=12, pady=8)
 
     # =========================================================================
     # OVERLAY GLOBAL DE CONFIRMAÇÃO DE DESLIGAMENTO
@@ -733,6 +746,16 @@ class InterfacePokerLCD:
         if atualizar:
             self._renderizar_estado()
         self.root.after(60, self._processar_fila_ui)
+
+    def _atualizar_ip_periodico(self):
+        novo_ip = obter_ip_local()
+        if novo_ip != self.ip_local:
+            self.ip_local = novo_ip
+            if self.tela_ativa == "LOBBY":
+                self.lbl_header_titulo.config(text=f"LOBBY • {self.ip_local}:5000")
+        # Enquanto ainda estiver em 127.0.0.1, verifica a cada 2s; depois a cada 10s
+        intervalo = 2000 if self.ip_local == "127.0.0.1" else 10000
+        self.root.after(intervalo, self._atualizar_ip_periodico)
 
     def _renderizar_estado(self):
         s = self.servidor.obter_snapshot()

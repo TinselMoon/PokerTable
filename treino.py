@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Treino dos modelos a partir do dataset (imagens 32x32 em PNG).
+"""Treino dos modelos com separação de naipes por cor (imagens 32x32 em PNG).
 
 Uso:  python3 treino.py [pasta_dataset]      (padrão: ./dataset)
 
@@ -7,13 +7,10 @@ Estrutura esperada:
   dataset/valores/<A,2,...,10,J,Q,K>/N.png
   dataset/naipes/<Copas,Ouros,Espadas,Paus>/N.png
 
-Gera na pasta atual (formato XML do OpenCV, lido direto pelo main.cpp):
+Gera na pasta atual:
   modelo_valores.xml
   modelo_naipes_vermelhos.xml   (Copas x Ouros)
   modelo_naipes_pretos.xml      (Espadas x Paus)
-
-Requisitos: pip install opencv-python numpy
-Rode no PC (não no Pi): o trainAuto testa vários parâmetros e é pesado.
 """
 
 import sys
@@ -22,9 +19,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-# ------------------------------------------------ Config (igual ao simbolo.hpp)
 LADO = 32
-N_AUMENTOS = 6  # variações geradas por imagem de treino
+N_AUMENTOS = 6
 MIN_POR_CLASSE = 10
 FRACAO_VALIDACAO = 0.2
 
@@ -32,8 +28,6 @@ NOMES_VALORES = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K
 NOMES_NAIPES_VERMELHOS = ["Copas", "Ouros"]
 NOMES_NAIPES_PRETOS = ["Espadas", "Paus"]
 
-# Os parâmetros do HOG TÊM que ser idênticos aos do simbolo.hpp:
-# janela 32x32, bloco 16x16, passo 8x8, célula 8x8, 9 bins -> 324 valores.
 HOG = cv2.HOGDescriptor((LADO, LADO), (16, 16), (8, 8), (8, 8), 9)
 
 
@@ -41,9 +35,7 @@ def calcular_hog(img):
     return HOG.compute(img).reshape(-1).astype(np.float32)
 
 
-# ------------------------------------------------------------------- Dados
 def carregar(pasta, classes):
-    """Retorna lista de (imagem, rotulo)."""
     amostras = []
     for rotulo, nome in enumerate(classes):
         n = 0
@@ -60,8 +52,6 @@ def carregar(pasta, classes):
 
 
 def aumentar(img, rng):
-    """Pequenas variações de rotação/escala/posição (a carta nunca entra
-    exatamente no mesmo lugar)."""
     ang = rng.uniform(-6.0, 6.0)
     esc = rng.uniform(0.9, 1.1)
     dx, dy = rng.uniform(-2.0, 2.0, size=2)
@@ -90,7 +80,6 @@ def montar(amostras, n_aug, rng):
 
 
 def dividir(amostras, frac_val, rng):
-    """Divisão estratificada por classe."""
     por_classe = {}
     for i, (_, rotulo) in enumerate(amostras):
         por_classe.setdefault(rotulo, []).append(i)
@@ -103,7 +92,6 @@ def dividir(amostras, frac_val, rng):
     return treino, val
 
 
-# --------------------------------------------------------------------- SVM
 def novo_svm():
     svm = cv2.ml.SVM_create()
     svm.setType(cv2.ml.SVM_C_SVC)
@@ -117,7 +105,7 @@ def novo_svm():
 
 
 def avaliar(svm, val, classes):
-    X, y = montar(val, 0, None)  # sem aumento na validação
+    X, y = montar(val, 0, None)
     _, pred = svm.predict(X)
     pred = pred.reshape(-1).astype(int)
     acertos = int((pred == y).sum())
@@ -146,7 +134,6 @@ def treinar_grupo(titulo, pasta, classes, saida):
     rng = np.random.default_rng(12345)
     treino, val = dividir(todas, FRACAO_VALIDACAO, rng)
 
-    # 1) treina só com ~80%, escolhendo C e gamma por validação cruzada
     X, y = montar(treino, N_AUMENTOS, rng)
     svm = novo_svm()
     print(f"  Treinando ({len(X)} vetores)... pode demorar alguns minutos")
@@ -154,7 +141,6 @@ def treinar_grupo(titulo, pasta, classes, saida):
     print(f"  C={svm.getC():.4g} gamma={svm.getGamma():.4g}")
     avaliar(svm, val, classes)
 
-    # 2) retreina com TODAS as amostras usando os mesmos parâmetros
     Xt, yt = montar(todas, N_AUMENTOS, rng)
     final = novo_svm()
     final.setC(svm.getC())
